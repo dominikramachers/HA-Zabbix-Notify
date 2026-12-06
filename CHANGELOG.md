@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- Fix: the *Hosts* and *Smart home* views disappeared when the hand-made REST sensor with the host list was removed. With an API token set, the integration now provides this list itself: a new sensor *Hosts* reads `host.get` once a minute and carries the list in its `result` attribute (kept out of the recorder). The panel needs no change and no extra setup. Without a token the views behave as before and need a sensor with such an attribute.
+
 ## 0.4.0
 
 - **Host popups** in the dashboard: a click on a host card opens a popup with the status, groups and tags of the host, its open problems, the most useful current values and charts (1 h, 6 h, 24 h, 7 days, values on hover). While the popup is open and the tab is visible it refreshes every minute.
