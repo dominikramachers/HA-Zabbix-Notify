@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "zabbix_notify"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 # Config entry data
 CONF_WEBHOOK_ID = "webhook_id"

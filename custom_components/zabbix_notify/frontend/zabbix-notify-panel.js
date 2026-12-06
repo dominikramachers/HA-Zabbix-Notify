@@ -1,10 +1,15 @@
 /*
  * Zabbix Notify dashboard (sidebar panel).
  *
- * Plain web component without dependencies. It reads the "open problems" sensor of
- * every configured Zabbix source and shows the problem list, affected hosts and links
- * to Zabbix. All colours come from Home Assistant theme variables, so light and dark
- * mode (and custom themes) apply automatically.
+ * Plain web component without dependencies. Views:
+ *  - Problems: the "open problems" sensor of every configured Zabbix source.
+ *  - Hosts / Devices: every Zabbix host from a sensor whose attribute `result` is the list
+ *    returned by the Zabbix API (hostid, host, name, status, maintenance_status). Hosts whose
+ *    technical name starts with "ha-" are treated as smart-home devices (auto-created by a
+ *    Home Assistant discovery), all others as servers and network gear.
+ *  - Batteries: every Home Assistant battery sensor, lowest first (mobile app devices skipped).
+ * Hosts and batteries are optional: without the host sensor only the problem view is shown.
+ * All colours come from Home Assistant theme variables, so light and dark mode apply.
  */
 
 const LOGO_URL = new URL("zabbix.png", import.meta.url).href;
@@ -27,6 +32,10 @@ const SEVERITY_COLORS = {
   high: "#E97659",
   disaster: "#E45959",
 };
+
+const COLOR_MAINT = "#5B8DEF";
+const BATTERY_LOW = 15; // same threshold as the Zabbix trigger
+const BATTERY_WARN = 30;
 
 const TEXTS = {
   de: {
@@ -61,6 +70,45 @@ const TEXTS = {
     ds: "Tage",
     h: "Std.",
     min: "Min.",
+    hero_n: "{n} offene Probleme",
+    hero_1: "1 offenes Problem",
+    hero_sub: "{ok} von {total} Hosts ohne Problem",
+    view_problems: "Probleme",
+    view_hosts: "Hosts",
+    view_devices: "Smarthome",
+    view_batteries: "Batterien",
+    hosts_total: "Hosts",
+    hosts_ok: "In Ordnung",
+    hosts_problem: "Mit Problem",
+    hosts_maint: "Wartung",
+    hosts_disabled: "Deaktiviert",
+    servers: "Server & Netzwerk",
+    devices: "Smarthome-Geräte",
+    devices_note: "Entstehen automatisch aus Home Assistant",
+    state_ok: "In Ordnung",
+    state_problem: "Problem",
+    state_maint: "Wartung",
+    state_disabled: "Deaktiviert",
+    n_problems: "{n} Probleme",
+    n_problem: "1 Problem",
+    no_hosts_title: "Keine Hosts gefunden",
+    no_hosts_text: "Der Host-Sensor liefert aktuell keine Daten.",
+    no_match: "Keine Einträge für diesen Filter.",
+    batt_title: "Batteriestand",
+    batt_note: "Zabbix meldet unter {n} %. Mobilgeräte sind ausgenommen.",
+    batt_none: "Keine Batteriesensoren gefunden.",
+    sev_group: "Probleme nach Schwere",
+    cat: {
+      light: "Lichtschalter",
+      thermo: "Thermostate",
+      voice: "Sprachassistenten",
+      plug: "Steckdosen",
+      lamp: "Beleuchtung",
+      home: "Haushalt",
+      sensor: "Sensoren",
+      camera: "Kameras",
+      other: "Sonstiges",
+    },
     severity: {
       not_classified: "Nicht klassifiziert",
       information: "Information",
@@ -102,6 +150,45 @@ const TEXTS = {
     ds: "days",
     h: "h",
     min: "min",
+    hero_n: "{n} open problems",
+    hero_1: "1 open problem",
+    hero_sub: "{ok} of {total} hosts without problems",
+    view_problems: "Problems",
+    view_hosts: "Hosts",
+    view_devices: "Smart home",
+    view_batteries: "Batteries",
+    hosts_total: "Hosts",
+    hosts_ok: "OK",
+    hosts_problem: "With problem",
+    hosts_maint: "Maintenance",
+    hosts_disabled: "Disabled",
+    servers: "Servers & network",
+    devices: "Smart-home devices",
+    devices_note: "Created automatically from Home Assistant",
+    state_ok: "OK",
+    state_problem: "Problem",
+    state_maint: "Maintenance",
+    state_disabled: "Disabled",
+    n_problems: "{n} problems",
+    n_problem: "1 problem",
+    no_hosts_title: "No hosts found",
+    no_hosts_text: "The host sensor currently returns no data.",
+    no_match: "No entries for this filter.",
+    batt_title: "Battery level",
+    batt_note: "Zabbix alerts below {n} %. Mobile devices are excluded.",
+    batt_none: "No battery sensors found.",
+    sev_group: "Problems by severity",
+    cat: {
+      light: "Light switches",
+      thermo: "Thermostats",
+      voice: "Voice assistants",
+      plug: "Sockets",
+      lamp: "Lighting",
+      home: "Household",
+      sensor: "Sensors",
+      camera: "Cameras",
+      other: "Other",
+    },
     severity: {
       not_classified: "Not classified",
       information: "Information",
@@ -121,7 +208,63 @@ const ICONS = {
   server: "mdi:server",
   clock: "mdi:clock-outline",
   ack: "mdi:check",
+  views: {
+    problems: "mdi:alert-decagram-outline",
+    hosts: "mdi:server-network",
+    devices: "mdi:home-automation",
+    batteries: "mdi:battery-heart-variant",
+  },
 };
+
+// Icon and category of a host, guessed from its name (German and English keywords).
+const ICON_RULES = [
+  [/lichtschalter|light ?switch/i, "mdi:light-switch"],
+  [/thermostat/i, "mdi:radiator"],
+  [/echo|alexa/i, "mdi:amazon-alexa"],
+  [/steckdose|socket|plug/i, "mdi:power-socket-eu"],
+  [/stehlampe|lamp|licht/i, "mdi:floor-lamp"],
+  [/futter|feeder/i, "mdi:cat"],
+  [/sauger|vacuum/i, "mdi:robot-vacuum"],
+  [/ventilator|fan/i, "mdi:ceiling-fan"],
+  [/kamera|camera|cam\d/i, "mdi:cctv"],
+  [/k[üu]hlschrank|fridge/i, "mdi:fridge-outline"],
+  [/klima|climate|temperatur/i, "mdi:thermometer"],
+  [/gegensprech|intercom|doorbell|klingel/i, "mdi:doorbell-video"],
+  [/kiosk|tablet/i, "mdi:tablet-dashboard"],
+  [/iometer|meter|zähler/i, "mdi:meter-electric-outline"],
+  [/pve|proxmox/i, "mdi:server"],
+  [/dns|adguard/i, "mdi:dns-outline"],
+  [/zabbix|mon\d/i, "mdi:monitor-eye"],
+  [/ucdr|udr|unifi|gw\d|gateway|edge|fritz|switch|router/i, "mdi:router-network"],
+  [/storage|nas|synology/i, "mdi:harddisk"],
+  [/ass\d|home ?assistant/i, "mdi:home-assistant"],
+];
+const CATEGORY_RULES = [
+  [/lichtschalter|light ?switch/i, "light"],
+  [/thermostat/i, "thermo"],
+  [/echo|alexa/i, "voice"],
+  [/steckdose|socket|plug/i, "plug"],
+  [/stehlampe|lamp/i, "lamp"],
+  [/futter|feeder|sauger|vacuum|ventilator|fan/i, "home"],
+  [/kamera|camera|cam\d/i, "camera"],
+  [/klima|k[üu]hlschrank|gegensprech|iometer|kiosk|sensor|meter/i, "sensor"],
+];
+const CATEGORY_ORDER = ["light", "thermo", "voice", "plug", "lamp", "home", "sensor", "camera", "other"];
+const CATEGORY_ICONS = {
+  light: "mdi:light-switch",
+  thermo: "mdi:radiator",
+  voice: "mdi:amazon-alexa",
+  plug: "mdi:power-socket-eu",
+  lamp: "mdi:floor-lamp",
+  home: "mdi:home-heart",
+  sensor: "mdi:access-point",
+  camera: "mdi:cctv",
+  other: "mdi:devices",
+};
+
+const hostIcon = (name, fallback) =>
+  (ICON_RULES.find(([re]) => re.test(name)) || [null, fallback])[1];
+const hostCategory = (name) => (CATEGORY_RULES.find(([re]) => re.test(name)) || [null, "other"])[1];
 
 const CSS = `
 :host {
@@ -134,7 +277,7 @@ const CSS = `
   --zx-card: var(--ha-card-background, var(--card-background-color, #fff));
   --zx-border: var(--ha-card-border-color, var(--divider-color, rgba(127, 127, 127, 0.25)));
   --zx-border-width: var(--ha-card-border-width, 1px);
-  --zx-shadow: var(--ha-card-box-shadow, var(--dl-shadow, 0 1px 4px rgba(0, 0, 0, 0.06)));
+  --zx-shadow: var(--ha-card-box-shadow, var(--dl-shadow, 0 3px 12px rgba(17, 24, 39, 0.08)));
   --zx-muted: var(--secondary-text-color);
   --zx-ok: var(--success-color, #43a047);
   --zx-accent: var(--primary-color, #03a9f4);
@@ -172,7 +315,47 @@ main { max-width: 1200px; margin: 0 auto; padding: 16px; display: grid; gap: 16p
 .chip .n { font-variant-numeric: tabular-nums; color: var(--zx-muted); }
 button:focus-visible, a:focus-visible { outline: 2px solid var(--zx-accent); outline-offset: 2px; }
 
-.kpis { display: grid; gap: 16px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+/* hero: overall status */
+.hero {
+  position: relative; overflow: hidden; display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
+  padding: 20px 22px;
+  background:
+    radial-gradient(circle at 12% 0%, color-mix(in srgb, var(--c) 30%, transparent), transparent 55%),
+    linear-gradient(135deg, color-mix(in srgb, var(--c) 14%, var(--zx-card)), var(--zx-card));
+}
+.hero .orb {
+  width: 64px; height: 64px; flex: none; border-radius: 20px; display: grid; place-items: center;
+  background: color-mix(in srgb, var(--c) 22%, transparent); color: var(--c);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 35%, transparent);
+}
+.hero .orb ha-icon { --mdc-icon-size: 34px; }
+.hero .txt { min-width: 0; flex: 1 1 240px; }
+.hero h2 { margin: 0; font-size: 24px; font-weight: 650; line-height: 1.2; }
+.hero p { margin: 4px 0 0; color: var(--zx-muted); font-size: 14px; }
+.hero .links { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* view switcher */
+.views {
+  display: flex; gap: 4px; padding: 4px; overflow-x: auto; width: fit-content; max-width: 100%;
+  background: color-mix(in srgb, var(--primary-text-color) 6%, transparent);
+  border-radius: 999px;
+}
+.view {
+  font: inherit; color: var(--zx-muted); cursor: pointer; border: none; background: transparent;
+  padding: 8px 16px; border-radius: 999px; display: inline-flex; align-items: center; gap: 8px;
+  white-space: nowrap; font-weight: 500;
+}
+.view ha-icon { --mdc-icon-size: 20px; }
+.view[aria-pressed="true"] {
+  background: var(--zx-card); color: var(--primary-text-color);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
+}
+.view .badge-n {
+  min-width: 20px; padding: 0 6px; border-radius: 999px; font-size: 12px; line-height: 20px;
+  background: var(--c); color: #fff; text-align: center; font-variant-numeric: tabular-nums;
+}
+
+.kpis { display: grid; gap: 16px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .kpi { position: relative; padding: 16px 18px 16px 22px; overflow: hidden; min-width: 0; }
 .kpi::before {
   content: ""; position: absolute; inset: 0 auto 0 0; width: 6px;
@@ -189,12 +372,11 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--zx-accent); out
 }
 .kpi .value.text { font-size: 22px; line-height: 1.4; margin-top: 8px; }
 .kpi .note { color: var(--zx-muted); font-size: 13px; margin-top: 4px; overflow-wrap: anywhere; }
-.kpi.links { display: flex; flex-direction: column; gap: 8px; justify-content: center; }
 .btn {
   font: inherit; text-decoration: none; cursor: pointer; text-align: center;
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-  padding: 9px 14px; border-radius: 10px; border: 1px solid var(--zx-border);
-  color: var(--primary-text-color); background: transparent;
+  padding: 9px 14px; border-radius: 12px; border: 1px solid var(--zx-border);
+  color: var(--primary-text-color); background: var(--zx-card);
 }
 .btn.primary { background: var(--zx-accent); border-color: var(--zx-accent); color: var(--text-primary-color, #fff); }
 .btn ha-icon { --mdc-icon-size: 18px; }
@@ -246,21 +428,86 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--zx-accent); out
 .state h2 { margin: 0 0 4px; font-size: 20px; font-weight: 600; }
 .state p { margin: 0; color: var(--zx-muted); }
 
+/* hosts overview */
+.overview { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 24px; align-items: center; padding: 18px 22px; }
+.donut {
+  width: 112px; height: 112px; border-radius: 50%; position: relative; flex: none;
+  background: conic-gradient(var(--segments));
+}
+.donut::after { content: ""; position: absolute; inset: 14px; border-radius: 50%; background: var(--zx-card); }
+.donut b {
+  position: absolute; inset: 0; z-index: 1; display: grid; place-items: center;
+  font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums;
+}
+.legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px 18px; }
+.legend div { display: flex; flex-direction: column; gap: 2px; padding-left: 12px; position: relative; }
+.legend div::before { content: ""; position: absolute; left: 0; top: 3px; bottom: 3px; width: 4px; border-radius: 2px; background: var(--c); }
+.legend span { color: var(--zx-muted); font-size: 13px; }
+.legend strong { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.section-head { display: flex; align-items: center; gap: 10px; margin: 4px 2px -4px; }
+.section-head .ib {
+  width: 34px; height: 34px; border-radius: 11px; display: grid; place-items: center; flex: none;
+  background: color-mix(in srgb, var(--c, var(--zx-accent)) 16%, transparent); color: var(--c, var(--zx-accent));
+}
+.section-head .ib ha-icon { --mdc-icon-size: 20px; }
+.section-head h3 { margin: 0; font-size: 17px; font-weight: 600; }
+.section-head small { color: var(--zx-muted); font-size: 13px; }
+.section-head .pill { margin-left: auto; font-size: 12px; }
+
+.grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+.hcard {
+  position: relative; display: flex; align-items: center; gap: 12px; min-width: 0;
+  padding: 12px 14px 12px 20px; overflow: hidden;
+}
+.hcard::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 6px; background: var(--c); }
+.hcard.p { background: color-mix(in srgb, var(--c) 9%, var(--zx-card)); }
+.hcard.off { opacity: 0.6; }
+.hcard .ico {
+  width: 40px; height: 40px; border-radius: 13px; display: grid; place-items: center; flex: none;
+  background: color-mix(in srgb, var(--c) 16%, transparent); color: var(--c);
+}
+.hcard .ico ha-icon { --mdc-icon-size: 22px; }
+.hcard .meta { min-width: 0; flex: 1; }
+.hcard .hn { font-weight: 600; font-size: 14px; line-height: 1.25; overflow-wrap: anywhere; }
+.hcard .hs { color: var(--zx-muted); font-size: 12.5px; margin-top: 2px; display: flex; align-items: center; gap: 6px; }
+.hcard .hs i { width: 8px; height: 8px; border-radius: 50%; background: var(--c); flex: none; }
+.hcard .cnt {
+  min-width: 24px; padding: 0 8px; border-radius: 999px; background: var(--c); color: #fff;
+  font-size: 12px; font-weight: 700; line-height: 24px; text-align: center;
+}
+
+/* batteries */
+.batt { list-style: none; margin: 0; padding: 6px 0; }
+.batt li { display: grid; grid-template-columns: 34px minmax(0, 1fr) 56px; gap: 4px 12px; align-items: center; padding: 10px 20px; }
+.batt li + li { border-top: 1px solid var(--zx-border); }
+.batt .ic { color: var(--c); --mdc-icon-size: 24px; }
+.batt .bn { font-weight: 600; font-size: 14px; overflow-wrap: anywhere; }
+.batt .bv { text-align: right; font-weight: 650; font-variant-numeric: tabular-nums; color: var(--c); }
+.batt .track { grid-column: 2 / 4; height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--primary-text-color) 10%, transparent); overflow: hidden; }
+.batt .track i { display: block; height: 100%; border-radius: 3px; background: var(--c); }
+.batt .note { padding: 10px 20px 8px; color: var(--zx-muted); font-size: 13px; border-top: 1px solid var(--zx-border); }
+
 @media (max-width: 900px) {
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kpi.first { grid-column: 1 / -1; }
-  .kpi.links { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; }
-  .kpi.links .btn { flex: 1 1 180px; }
 }
 @media (max-width: 560px) {
   main { padding: 12px; gap: 12px; }
+  .hero { padding: 16px; }
+  .hero h2 { font-size: 20px; }
+  .overview { grid-template-columns: 1fr; justify-items: center; }
+  .legend { width: 100%; }
   .row { padding-right: 8px; gap: 4px; }
   .row .actions { flex-direction: column; align-items: flex-end; }
   .age { margin-left: 0; }
   .confirm { max-width: 190px; justify-content: flex-start; }
+  .grid { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .btn, .icon-btn, .tab, .chip { transition: background-color 0.15s, filter 0.15s; }
+  .btn, .icon-btn, .tab, .chip, .view { transition: background-color 0.15s, filter 0.15s, color 0.15s; }
+  .hcard { transition: transform 0.15s, box-shadow 0.15s; }
+  .hcard:hover { transform: translateY(-2px); box-shadow: 0 6px 18px rgba(17, 24, 39, 0.14); }
 }
 `;
 
@@ -282,6 +529,8 @@ class ZabbixNotifyPanel extends HTMLElement {
     this._narrow = false;
     this._source = undefined; // entity_id of the selected source
     this._filter = undefined; // severity key
+    this._view = "problems"; // problems | hosts | devices | batteries
+    this._hfilter = ""; // "", "problem", "ok"
     this._confirm = undefined; // event_id waiting for confirmation
     this._signature = "";
     this._timer = undefined;
@@ -383,18 +632,96 @@ class ZabbixNotifyPanel extends HTMLElement {
     return sources.find((s) => s.id === this._source) || sources[0];
   }
 
+  /** The sensor that carries the Zabbix host list in its `result` attribute. */
+  _hostSensor() {
+    const states = this._hass?.states || {};
+    const id = Object.keys(states).find((key) => {
+      if (!key.startsWith("sensor.")) return false;
+      const result = states[key].attributes.result;
+      return Array.isArray(result) && result.length && result[0] && result[0].hostid !== undefined;
+    });
+    return id ? states[id] : undefined;
+  }
+
+  /** Hosts with their state; problems are matched by host name. */
+  _hosts(problems) {
+    const sensor = this._hostSensor();
+    if (!sensor) return undefined;
+    const order = (key) => SEVERITIES.indexOf(key);
+    const perHost = new Map();
+    for (const p of problems) {
+      const entry = perHost.get(p.host) || { n: 0, worst: "not_classified" };
+      entry.n += 1;
+      if (order(p.severity) > order(entry.worst)) entry.worst = p.severity;
+      perHost.set(p.host, entry);
+    }
+    return sensor.attributes.result.map((h) => {
+      const hit = perHost.get(h.name) || perHost.get(h.host);
+      let state = "ok";
+      if (h.status === "1") state = "disabled";
+      else if (hit) state = "problem";
+      else if (h.maintenance_status === "1") state = "maint";
+      return {
+        id: h.hostid,
+        name: h.name || h.host,
+        device: /^ha-/.test(h.host || ""),
+        state,
+        n: hit?.n || 0,
+        color:
+          state === "problem"
+            ? SEVERITY_COLORS[SEVERITIES.includes(hit.worst) ? hit.worst : "average"]
+            : state === "maint"
+              ? COLOR_MAINT
+              : state === "disabled"
+                ? "var(--zx-muted)"
+                : "var(--zx-ok)",
+      };
+    });
+  }
+
+  /** Battery sensors of Home Assistant, lowest first; mobile app devices are skipped. */
+  _batteries() {
+    const hass = this._hass;
+    const registry = hass.entities || {};
+    const list = [];
+    for (const [id, st] of Object.entries(hass.states)) {
+      if (!id.startsWith("sensor.") || st.attributes.device_class !== "battery") continue;
+      if (registry[id]?.platform === "mobile_app" || registry[id]?.hidden) continue;
+      const value = Number(st.state);
+      if (st.state === "" || !Number.isFinite(value)) continue;
+      const name = (st.attributes.friendly_name || id)
+        .replace(/\s+(battery( level)?|batterie(stand)?|akku)$/i, "")
+        .trim();
+      list.push({ id, name, value: Math.max(0, Math.min(100, value)) });
+    }
+    return list.sort((a, b) => a.value - b.value);
+  }
+
   // ------------------------------------------------------------- rendering
 
   _update(force = false) {
     if (!this._hass || !this.isConnected) return;
     const sources = this._sources();
     const current = this._selected(sources);
+    const hostSensor = this._hostSensor();
+    const view = !hostSensor && this._view !== "problems" && this._view !== "batteries" ? "problems" : this._view;
+    const extra =
+      view === "batteries"
+        ? this._batteries().map((b) => [b.id, b.value])
+        : view === "problems"
+          ? ""
+          : hostSensor?.last_updated;
     const signature = JSON.stringify([
       this._lang,
       this._narrow,
       this._filter,
+      this._hfilter,
+      view,
       this._confirm,
       current?.id,
+      Boolean(hostSensor),
+      hostSensor?.last_updated,
+      extra,
       sources.map((s) => [s.id, s.title, s.state.last_updated, s.last?.state]),
     ]);
     if (!force && signature === this._signature) return;
@@ -424,15 +751,13 @@ class ZabbixNotifyPanel extends HTMLElement {
     const total = unavailable ? 0 : Number(state.state) || 0;
     const problems = Array.isArray(attrs.problems) ? attrs.problems : [];
     const bySeverity = attrs.by_severity || {};
-    const hosts = Array.isArray(attrs.affected_hosts) ? attrs.affected_hosts : [];
     const baseUrl = safeUrl(attrs.zabbix_url);
     const problemsUrl = safeUrl(attrs.problems_url);
-
     const highest = [...SEVERITIES].reverse().find((key) => bySeverity[key] > 0);
     const color = total && highest ? SEVERITY_COLORS[highest] : "var(--zx-ok)";
 
-    const visible = this._filter ? problems.filter((p) => p.severity === this._filter) : problems;
-    const hidden = Math.max(0, total - problems.length);
+    const hosts = this._hosts(problems);
+    const view = !hosts && this._view === "hosts" ? "problems" : !hosts && this._view === "devices" ? "problems" : this._view;
 
     const tabs =
       sources.length > 1
@@ -445,6 +770,72 @@ class ZabbixNotifyPanel extends HTMLElement {
             )
             .join("")}</div>`
         : "";
+
+    // hero
+    const okHosts = hosts ? hosts.filter((h) => h.state !== "problem").length : 0;
+    const heroTitle = unavailable
+      ? t.unavailable
+      : !total
+        ? t.all_good
+        : total === 1
+          ? t.hero_1
+          : this._fmt(t.hero_n, { n: total });
+    const heroSub = hosts
+      ? this._fmt(t.hero_sub, { ok: okHosts, total: hosts.length })
+      : total && highest
+        ? this._fmt(t.highest, { severity: t.severity[highest] })
+        : t.none_text;
+    const hero = `<div class="card hero" style="--c: ${unavailable ? "var(--zx-muted)" : color}">
+        <div class="orb">${icon(total ? "mdi:alert-decagram" : "mdi:shield-check")}</div>
+        <div class="txt"><h2>${esc(heroTitle)}</h2><p>${esc(heroSub)}</p></div>
+        <div class="links">${
+          baseUrl
+            ? `<a class="btn primary" href="${esc(baseUrl)}" target="_blank" rel="noopener noreferrer">${icon(
+                ICONS.open,
+              )}${esc(t.open_zabbix)}</a>`
+            : ""
+        }${
+          problemsUrl
+            ? `<a class="btn" href="${esc(problemsUrl)}" target="_blank" rel="noopener noreferrer">${icon(
+                ICONS.alert,
+              )}${esc(t.open_problems_zabbix)}</a>`
+            : ""
+        }</div>
+      </div>`;
+
+    // view switcher (hosts and devices need the host sensor, batteries need no Zabbix data)
+    const views = [["problems", t.view_problems, total ? total : 0]];
+    if (hosts) {
+      views.push(["hosts", t.view_hosts, 0], ["devices", t.view_devices, 0]);
+    }
+    views.push(["batteries", t.view_batteries, 0]);
+    const switcher = `<nav class="views" role="group">${views
+      .map(
+        ([key, label, n]) =>
+          `<button class="view" data-key="view-${key}" data-view="${key}" aria-pressed="${view === key}">${icon(
+            ICONS.views[key],
+          )}${esc(label)}${n ? `<span class="badge-n" style="--c: ${color}">${n}</span>` : ""}</button>`,
+      )
+      .join("")}</nav>`;
+
+    let body;
+    if (view === "hosts") body = this._renderHosts(hosts);
+    else if (view === "devices") body = this._renderDevices(hosts);
+    else if (view === "batteries") body = this._renderBatteries();
+    else body = this._renderProblems(current, { unavailable, total, problems, bySeverity, highest, color, problemsUrl });
+
+    this._main.innerHTML = `${tabs}${hero}${switcher}${body}`;
+
+    if (focusKey) this.shadowRoot.querySelector(`[data-key="${CSS_ESCAPE(focusKey)}"]`)?.focus();
+  }
+
+  _renderProblems(current, { unavailable, total, problems, bySeverity, highest, color, problemsUrl }) {
+    const t = this._t;
+    const hostNames = Array.isArray(current.state.attributes.affected_hosts)
+      ? current.state.attributes.affected_hosts
+      : [];
+    const visible = this._filter ? problems.filter((p) => p.severity === this._filter) : problems;
+    const hidden = Math.max(0, total - problems.length);
 
     const chips = total
       ? `<div class="filters" role="group">
@@ -462,37 +853,22 @@ class ZabbixNotifyPanel extends HTMLElement {
         </div>`
       : "";
 
-    const lastText = current.last?.state && !["unknown", "unavailable"].includes(current.last.state)
-      ? `<span data-ago="${esc(current.last.state)}">${esc(this._ago(current.last.state))}</span>`
-      : esc(t.never);
+    const last = current.last;
+    const lastText =
+      last?.state && !["unknown", "unavailable"].includes(last.state)
+        ? `<span data-ago="${esc(last.state)}">${esc(this._ago(last.state))}</span>`
+        : esc(t.never);
 
-    const links = `<div class="card kpi links" style="--c: var(--zx-accent)">
-        ${
-          baseUrl
-            ? `<a class="btn primary" href="${esc(baseUrl)}" target="_blank" rel="noopener noreferrer">${icon(
-                ICONS.open,
-              )}${esc(t.open_zabbix)}</a>`
-            : ""
-        }
-        ${
-          problemsUrl
-            ? `<a class="btn" href="${esc(problemsUrl)}" target="_blank" rel="noopener noreferrer">${icon(
-                ICONS.alert,
-              )}${esc(t.open_problems_zabbix)}</a>`
-            : ""
-        }
-      </div>`;
-
-    let body;
+    let list;
     if (unavailable) {
-      body = `<div class="card state" style="--c: var(--zx-muted)"><div class="badge">${icon(
+      list = `<div class="card state" style="--c: var(--zx-muted)"><div class="badge">${icon(
         ICONS.alert,
       )}</div><h2>${esc(t.unavailable)}</h2></div>`;
     } else if (!total) {
-      body = `<div class="card state"><div class="badge">${icon(ICONS.check)}</div>
+      list = `<div class="card state"><div class="badge">${icon(ICONS.check)}</div>
         <h2>${esc(t.none_title)}</h2><p>${esc(t.none_text)}</p></div>`;
     } else {
-      body = `<ul class="card list">${visible.map((p) => this._row(p)).join("")}${
+      list = `<ul class="card list">${visible.map((p) => this._row(p)).join("")}${
         !this._filter && hidden
           ? `<li class="more">${esc(this._fmt(t.more, { n: hidden }))}${
               problemsUrl
@@ -503,32 +879,172 @@ class ZabbixNotifyPanel extends HTMLElement {
       }</ul>`;
     }
 
-    this._main.innerHTML = `${tabs}
-      <section class="kpis">
+    return `<section class="kpis">
         <div class="card kpi first" style="--c: ${color}">
           <div class="label">${icon(ICONS.alert)}${esc(t.open_problems)}</div>
           <div class="value">${total}</div>
           <div class="note">${esc(
-            total && highest
-              ? this._fmt(t.highest, { severity: t.severity[highest] })
-              : t.all_good,
+            total && highest ? this._fmt(t.highest, { severity: t.severity[highest] }) : t.all_good,
           )}</div>
         </div>
-        <div class="card kpi" style="--c: ${hosts.length ? color : "var(--zx-ok)"}">
+        <div class="card kpi" style="--c: ${hostNames.length ? color : "var(--zx-ok)"}">
           <div class="label">${icon(ICONS.server)}${esc(t.hosts)}</div>
-          <div class="value">${hosts.length}</div>
-          <div class="note">${esc(hosts.slice(0, 4).join(", "))}${hosts.length > 4 ? " …" : ""}</div>
+          <div class="value">${hostNames.length}</div>
+          <div class="note">${esc(hostNames.slice(0, 4).join(", "))}${hostNames.length > 4 ? " …" : ""}</div>
         </div>
         <div class="card kpi" style="--c: var(--zx-muted)">
           <div class="label">${icon(ICONS.clock)}${esc(t.last_event)}</div>
           <div class="value text">${lastText}</div>
         </div>
-        ${links}
       </section>
       ${chips}
-      ${body}`;
+      ${list}`;
+  }
 
-    if (focusKey) this.shadowRoot.querySelector(`[data-key="${CSS_ESCAPE(focusKey)}"]`)?.focus();
+  _stateLabel(host) {
+    const t = this._t;
+    if (host.state === "problem") {
+      return host.n === 1 ? t.n_problem : this._fmt(t.n_problems, { n: host.n });
+    }
+    return t[`state_${host.state}`];
+  }
+
+  _hostCard(host, fallbackIcon) {
+    const label = this._stateLabel(host);
+    return `<div class="card hcard${host.state === "problem" ? " p" : ""}${
+      host.state === "disabled" ? " off" : ""
+    }" style="--c: ${host.color}">
+        <div class="ico">${icon(hostIcon(host.name, fallbackIcon))}</div>
+        <div class="meta"><div class="hn">${esc(host.name)}</div>
+          <div class="hs"><i></i>${esc(label)}</div></div>
+        ${host.n ? `<span class="cnt">${host.n}</span>` : ""}
+      </div>`;
+  }
+
+  _hostFilters(list) {
+    const t = this._t;
+    const bad = list.filter((h) => h.state === "problem").length;
+    const chip = (key, label, n, c) =>
+      `<button class="chip" data-key="hf-${key || "all"}" data-hfilter="${key}" aria-pressed="${
+        this._hfilter === key
+      }"${c ? ` style="--c: ${c}"` : ""}>${c ? '<span class="dot"></span>' : ""}${esc(label)} <span class="n">${n}</span></button>`;
+    return `<div class="filters" role="group">${chip("", t.all, list.length)}${chip(
+      "problem",
+      t.hosts_problem,
+      bad,
+      SEVERITY_COLORS.high,
+    )}${chip("ok", t.hosts_ok, list.length - bad, "var(--zx-ok)")}</div>`;
+  }
+
+  _applyHostFilter(list) {
+    if (this._hfilter === "problem") return list.filter((h) => h.state === "problem");
+    if (this._hfilter === "ok") return list.filter((h) => h.state !== "problem");
+    return list;
+  }
+
+  _sortHosts(list) {
+    return [...list].sort(
+      (a, b) => (b.state === "problem") - (a.state === "problem") || a.name.localeCompare(b.name, this._lang),
+    );
+  }
+
+  _renderHosts(hosts) {
+    const t = this._t;
+    if (!hosts.length) {
+      return `<div class="card state" style="--c: var(--zx-muted)"><div class="badge">${icon(
+        ICONS.alert,
+      )}</div><h2>${esc(t.no_hosts_title)}</h2><p>${esc(t.no_hosts_text)}</p></div>`;
+    }
+    const servers = hosts.filter((h) => !h.device);
+    const count = (state) => hosts.filter((h) => h.state === state).length;
+    const parts = [
+      ["ok", t.hosts_ok, "var(--zx-ok)"],
+      ["problem", t.hosts_problem, SEVERITY_COLORS.high],
+      ["maint", t.hosts_maint, COLOR_MAINT],
+      ["disabled", t.hosts_disabled, "var(--zx-muted)"],
+    ];
+    let acc = 0;
+    const segments = parts
+      .filter(([key]) => count(key))
+      .map(([key, , c]) => {
+        const from = (acc / hosts.length) * 100;
+        acc += count(key);
+        return `${c} ${from}% ${(acc / hosts.length) * 100}%`;
+      })
+      .join(", ");
+    const overview = `<div class="card overview">
+        <div class="donut" style="--segments: ${segments}"><b>${hosts.length}</b></div>
+        <div class="legend">${parts
+          .map(([key, label, c]) => `<div style="--c: ${c}"><span>${esc(label)}</span><strong>${count(key)}</strong></div>`)
+          .join("")}</div>
+      </div>`;
+    const shown = this._sortHosts(this._applyHostFilter(servers));
+    return `${overview}
+      <div class="section-head"><div class="ib">${icon("mdi:server-network")}</div>
+        <h3>${esc(t.servers)}</h3></div>
+      ${this._hostFilters(servers)}
+      ${
+        shown.length
+          ? `<div class="grid">${shown.map((h) => this._hostCard(h, "mdi:server")).join("")}</div>`
+          : `<div class="card state"><p>${esc(t.no_match)}</p></div>`
+      }`;
+  }
+
+  _renderDevices(hosts) {
+    const t = this._t;
+    const devices = hosts.filter((h) => h.device);
+    if (!devices.length) {
+      return `<div class="card state" style="--c: var(--zx-muted)"><div class="badge">${icon(
+        ICONS.alert,
+      )}</div><h2>${esc(t.no_hosts_title)}</h2><p>${esc(t.no_hosts_text)}</p></div>`;
+    }
+    const groups = new Map();
+    for (const host of devices) {
+      const key = hostCategory(host.name);
+      groups.set(key, [...(groups.get(key) || []), host]);
+    }
+    const shownAll = this._applyHostFilter(devices);
+    const sections = CATEGORY_ORDER.filter((key) => groups.has(key))
+      .map((key) => {
+        const list = this._sortHosts(this._applyHostFilter(groups.get(key)));
+        if (!list.length) return "";
+        const bad = groups.get(key).filter((h) => h.state === "problem").length;
+        return `<div class="section-head" style="--c: ${bad ? SEVERITY_COLORS.high : "var(--zx-accent)"}">
+            <div class="ib">${icon(CATEGORY_ICONS[key])}</div>
+            <h3>${esc(t.cat[key])}</h3><small>${groups.get(key).length}</small>
+            ${bad ? `<span class="pill" style="--c: ${SEVERITY_COLORS.high}"><i></i>${esc(bad === 1 ? t.n_problem : this._fmt(t.n_problems, { n: bad }))}</span>` : ""}
+          </div>
+          <div class="grid">${list.map((h) => this._hostCard(h, CATEGORY_ICONS[key])).join("")}</div>`;
+      })
+      .join("");
+    return `<div class="section-head"><div class="ib">${icon("mdi:home-automation")}</div>
+        <div><h3>${esc(t.devices)}</h3><small>${esc(t.devices_note)}</small></div></div>
+      ${this._hostFilters(devices)}
+      ${shownAll.length ? sections : `<div class="card state"><p>${esc(t.no_match)}</p></div>`}`;
+  }
+
+  _renderBatteries() {
+    const t = this._t;
+    const list = this._batteries();
+    if (!list.length) {
+      return `<div class="card state" style="--c: var(--zx-muted)"><div class="badge">${icon(
+        "mdi:battery-unknown",
+      )}</div><h2>${esc(t.batt_none)}</h2></div>`;
+    }
+    const level = (v) => (v < BATTERY_LOW ? SEVERITY_COLORS.high : v < BATTERY_WARN ? SEVERITY_COLORS.warning : "var(--zx-ok)");
+    const iconFor = (v) =>
+      v < 10 ? "mdi:battery-alert-variant-outline" : `mdi:battery-${Math.min(100, Math.round(v / 10) * 10)}`;
+    return `<div class="section-head"><div class="ib">${icon("mdi:battery-heart-variant")}</div>
+        <h3>${esc(t.batt_title)}</h3><small>${list.length}</small></div>
+      <div class="card"><ul class="batt">${list
+        .map(
+          (b) => `<li style="--c: ${level(b.value)}">
+          <ha-icon class="ic" icon="${iconFor(b.value)}"></ha-icon>
+          <span class="bn">${esc(b.name)}</span><span class="bv">${Math.round(b.value)} %</span>
+          <span class="track"><i style="width: ${Math.max(2, b.value)}%"></i></span></li>`,
+        )
+        .join("")}</ul>
+        <div class="note">${esc(this._fmt(t.batt_note, { n: BATTERY_LOW }))}</div></div>`;
   }
 
   _row(problem) {
@@ -617,13 +1133,20 @@ class ZabbixNotifyPanel extends HTMLElement {
   // ---------------------------------------------------------------- events
 
   _onClick(ev) {
-    const target = ev.target.closest("[data-source],[data-filter],[data-ask],[data-cancel],[data-dismiss]");
+    const target = ev.target.closest(
+      "[data-source],[data-filter],[data-hfilter],[data-view],[data-ask],[data-cancel],[data-dismiss]",
+    );
     if (!target) return;
     const data = target.dataset;
     if (data.source !== undefined) {
       this._source = data.source;
       this._filter = undefined;
       this._confirm = undefined;
+    } else if (data.view !== undefined) {
+      this._view = data.view;
+      this._confirm = undefined;
+    } else if (data.hfilter !== undefined) {
+      this._hfilter = data.hfilter && data.hfilter !== this._hfilter ? data.hfilter : "";
     } else if (data.filter !== undefined) {
       this._filter = data.filter && data.filter !== this._filter ? data.filter : undefined;
     } else if (data.ask !== undefined) {
