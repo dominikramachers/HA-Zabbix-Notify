@@ -6,13 +6,16 @@
  *  - Hosts / Devices: every Zabbix host from a sensor whose attribute `result` is the list
  *    returned by the Zabbix API (hostid, host, name, status, maintenance_status). Hosts whose
  *    technical name starts with "ha-" are treated as smart-home devices (auto-created by a
- *    Home Assistant discovery), all others as servers and network gear.
+ *    Home Assistant discovery), all others as servers and network gear. A click on a host
+ *    opens a popup with its values and charts (zabbix-host-popup.js, needs the API token).
  *  - Batteries: every Home Assistant battery sensor, lowest first (mobile app devices skipped).
  * Hosts and batteries are optional: without the host sensor only the problem view is shown.
  * All colours come from Home Assistant theme variables, so light and dark mode apply.
  */
 
 const LOGO_URL = new URL("zabbix.png", import.meta.url).href;
+// The popup is loaded on first use, with the same cache-busting query as this file.
+const POPUP_URL = new URL(`zabbix-host-popup.js${new URL(import.meta.url).search}`, import.meta.url).href;
 
 const SEVERITIES = [
   "not_classified",
@@ -98,6 +101,8 @@ const TEXTS = {
     batt_note: "Zabbix meldet unter {n} %. Mobilgeräte sind ausgenommen.",
     batt_none: "Keine Batteriesensoren gefunden.",
     sev_group: "Probleme nach Schwere",
+    open_details: "Details öffnen",
+    popup_failed: "Das Popup konnte nicht geladen werden.",
     cat: {
       light: "Lichtschalter",
       thermo: "Thermostate",
@@ -178,6 +183,8 @@ const TEXTS = {
     batt_note: "Zabbix alerts below {n} %. Mobile devices are excluded.",
     batt_none: "No battery sensors found.",
     sev_group: "Problems by severity",
+    open_details: "Open details",
+    popup_failed: "The popup could not be loaded.",
     cat: {
       light: "Light switches",
       thermo: "Thermostats",
@@ -313,7 +320,7 @@ main { max-width: 1200px; margin: 0 auto; padding: 16px; display: grid; gap: 16p
 }
 .chip .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--c, var(--zx-muted)); }
 .chip .n { font-variant-numeric: tabular-nums; color: var(--zx-muted); }
-button:focus-visible, a:focus-visible { outline: 2px solid var(--zx-accent); outline-offset: 2px; }
+button:focus-visible, a:focus-visible, .hcard[data-host]:focus-visible { outline: 2px solid var(--zx-accent); outline-offset: 2px; }
 
 /* hero: overall status */
 .hero {
@@ -460,6 +467,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--zx-accent); out
   position: relative; display: flex; align-items: center; gap: 12px; min-width: 0;
   padding: 12px 14px 12px 20px; overflow: hidden;
 }
+.hcard[data-host] { cursor: pointer; }
 .hcard::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 6px; background: var(--c); }
 .hcard.p { background: color-mix(in srgb, var(--c) 9%, var(--zx-card)); }
 .hcard.off { opacity: 0.6; }
@@ -534,6 +542,7 @@ class ZabbixNotifyPanel extends HTMLElement {
     this._confirm = undefined; // event_id waiting for confirmation
     this._signature = "";
     this._timer = undefined;
+    this._popup = undefined; // open host popup
     this.attachShadow({ mode: "open" });
     this.shadowRoot.innerHTML = `
       <style>${CSS}</style>
@@ -547,11 +556,18 @@ class ZabbixNotifyPanel extends HTMLElement {
     this._menu = this.shadowRoot.querySelector("ha-menu-button");
     this._main = this.shadowRoot.querySelector("main");
     this.shadowRoot.addEventListener("click", (ev) => this._onClick(ev));
+    this.shadowRoot.addEventListener("keydown", (ev) => {
+      if ((ev.key === "Enter" || ev.key === " ") && ev.target.closest?.("[data-host]")) {
+        ev.preventDefault();
+        this._onClick(ev);
+      }
+    });
   }
 
   set hass(hass) {
     this._hass = hass;
     if (this._menu) this._menu.hass = hass;
+    if (this._popup) this._popup.hass = hass;
     this._update();
   }
 
@@ -573,6 +589,7 @@ class ZabbixNotifyPanel extends HTMLElement {
   disconnectedCallback() {
     window.clearInterval(this._timer);
     this._timer = undefined;
+    this._popup?.close();
   }
 
   // ------------------------------------------------------------------ data
@@ -913,7 +930,8 @@ class ZabbixNotifyPanel extends HTMLElement {
     const label = this._stateLabel(host);
     return `<div class="card hcard${host.state === "problem" ? " p" : ""}${
       host.state === "disabled" ? " off" : ""
-    }" style="--c: ${host.color}">
+    }" style="--c: ${host.color}" data-host="${esc(host.id)}" data-hostname="${esc(host.name)}"
+        role="button" tabindex="0" title="${esc(this._t.open_details)}">
         <div class="ico">${icon(hostIcon(host.name, fallbackIcon))}</div>
         <div class="meta"><div class="hn">${esc(host.name)}</div>
           <div class="hs"><i></i>${esc(label)}</div></div>
@@ -1134,10 +1152,14 @@ class ZabbixNotifyPanel extends HTMLElement {
 
   _onClick(ev) {
     const target = ev.target.closest(
-      "[data-source],[data-filter],[data-hfilter],[data-view],[data-ask],[data-cancel],[data-dismiss]",
+      "[data-source],[data-filter],[data-hfilter],[data-view],[data-ask],[data-cancel],[data-dismiss],[data-host]",
     );
     if (!target) return;
     const data = target.dataset;
+    if (data.host !== undefined) {
+      this._openHost(data.host, data.hostname);
+      return;
+    }
     if (data.source !== undefined) {
       this._source = data.source;
       this._filter = undefined;
@@ -1158,6 +1180,32 @@ class ZabbixNotifyPanel extends HTMLElement {
       return;
     }
     this._update();
+  }
+
+  /** Open the popup of a host (loaded on first use). */
+  async _openHost(hostid, name) {
+    const current = this._selected(this._sources());
+    try {
+      if (!customElements.get("zabbix-host-popup")) await import(POPUP_URL);
+    } catch (err) {
+      window.alert(this._t.popup_failed);
+      return;
+    }
+    this._popup?.close();
+    const popup = document.createElement("zabbix-host-popup");
+    this.shadowRoot.appendChild(popup);
+    this._popup = popup;
+    popup.open({
+      hass: this._hass,
+      hostid,
+      name,
+      entryId: current?.state.attributes.entry_id,
+      baseUrl: current?.state.attributes.zabbix_url,
+      lang: this._lang,
+      onClose: () => {
+        if (this._popup === popup) this._popup = undefined;
+      },
+    });
   }
 
   async _dismiss(eventId) {

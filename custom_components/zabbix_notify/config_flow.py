@@ -24,6 +24,8 @@ from .const import (
     CONF_TOKEN,
     CONF_WEBHOOK_ID,
     DOMAIN,
+    OPT_API_TOKEN,
+    OPT_API_URL,
     OPT_ICON,
     OPT_LANGUAGE,
     OPT_LINK,
@@ -105,13 +107,19 @@ class ZabbixNotifyOptionsFlow(OptionsFlow):
             icon = str(user_input.get(OPT_ICON, "")).strip()
             url_text = str(user_input.get(OPT_ZABBIX_URL, "")).strip()
             url = normalize_base_url(url_text)
+            api_text = str(user_input.get(OPT_API_URL, "")).strip()
+            api_url = normalize_base_url(api_text)
             if not is_valid_icon(icon):
                 errors[OPT_ICON] = "invalid_icon"
             if url_text and not url:
                 errors[OPT_ZABBIX_URL] = "invalid_url"
+            if api_text and not api_url:
+                errors[OPT_API_URL] = "invalid_url"
             if not errors:
                 user_input[OPT_ICON] = icon
                 user_input[OPT_ZABBIX_URL] = url
+                user_input[OPT_API_URL] = api_url
+                user_input[OPT_API_TOKEN] = str(user_input.get(OPT_API_TOKEN, "")).strip()
                 if user_input.pop(OPT_REGENERATE, False):
                     self.hass.config_entries.async_update_entry(
                         entry, data={**entry.data, CONF_TOKEN: secrets.token_urlsafe(32)}
@@ -150,6 +158,8 @@ class ZabbixNotifyOptionsFlow(OptionsFlow):
                 ): bool,
                 vol.Optional(OPT_LINK, default=options.get(OPT_LINK, True)): bool,
                 vol.Optional(OPT_ZABBIX_URL, default=options.get(OPT_ZABBIX_URL, "")): str,
+                vol.Optional(OPT_API_URL, default=options.get(OPT_API_URL, "")): str,
+                vol.Optional(OPT_API_TOKEN, default=options.get(OPT_API_TOKEN, "")): str,
                 vol.Optional(OPT_ICON, default=options.get(OPT_ICON, "")): str,
                 vol.Optional(
                     OPT_SHOW_PANEL, default=options.get(OPT_SHOW_PANEL, True)

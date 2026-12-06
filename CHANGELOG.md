@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- **Host popups** in the dashboard: a click on a host card opens a popup with the status, groups and tags of the host, its open problems, the most useful current values and charts (1 h, 6 h, 24 h, 7 days, values on hover). While the popup is open and the tab is visible it refreshes every minute.
+  - Which values and charts a host gets is chosen automatically from its items (CPU, memory, load, disk, queries, blocked, streams, response time, temperature, humidity, battery, signal, uptime, certificate, version). Hosts without a match show their first numeric items, so a new host needs no setup.
+  - Needs the new option *Zabbix API token (read only)*. Create it in Zabbix for a user with read access only. *Address for the Zabbix API* is optional, empty uses the address of the Zabbix frontend. Without a token the dashboard works as before, only the popups stay off.
+  - The token stays in Home Assistant. The panel asks the integration over the new websocket command `zabbix_notify/host_detail` (administrators only); answers are cached for 20 seconds.
+
 ## 0.3.0
 
 - The Zabbix dashboard has **views** now, switched with a pill bar below the status header: *Problems* (as before), *Hosts*, *Smart home* and *Batteries*.

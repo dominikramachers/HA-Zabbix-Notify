@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "zabbix_notify"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 # Config entry data
 CONF_WEBHOOK_ID = "webhook_id"
@@ -21,6 +21,8 @@ OPT_NOTIFY_RESOLVED = "notify_resolved"
 OPT_REGENERATE = "regenerate_token"
 OPT_SHOW_PANEL = "show_dashboard"
 OPT_ZABBIX_URL = "zabbix_url"
+OPT_API_URL = "api_url"
+OPT_API_TOKEN = "api_token"
 
 # Event kinds (computed by the Zabbix media type script)
 KIND_PROBLEM = "problem"
@@ -69,6 +71,9 @@ PANEL_ELEMENT = "zabbix-notify-panel"
 PANEL_ICON = "mdi:monitor-dashboard"
 STATIC_URL = "/zabbix_notify_static"
 PANEL_SCRIPT = "zabbix-notify-panel.js"
+
+# Read-only Zabbix API clients for the host popups, per config entry (hass.data[DOMAIN])
+KEY_APIS = "apis"
 
 # Service to drop a problem whose recovery was never received
 SERVICE_DISMISS = "dismiss_problem"

@@ -24,6 +24,8 @@
           "persistent_notification": "Home-Assistant-Benachrichtigungen anzeigen (ohne Benachrichtigungszentrale)",
           "link_to_zabbix": "Benachrichtigungen mit dem Problem in Zabbix verlinken",
           "zabbix_url": "Adresse der Zabbix-Oberfläche",
+          "api_url": "Adresse für die Zabbix-API",
+          "api_token": "Zabbix-API-Token (nur lesend)",
           "icon": "Icon der Meldungen",
           "show_dashboard": "Dashboard „Zabbix“ in der Seitenleiste anzeigen",
           "notify_problem": "Push-Dienste für neue Probleme",
@@ -37,6 +39,8 @@
           "regenerate_token": "Das bisherige Token wird ungültig. Danach in Zabbix aktualisieren.",
           "icon": "Optional. Wird in der Benachrichtigungszentrale für die drei Zabbix-Typen statt des Kategorie-Icons angezeigt: ein Icon-Name (mdi:server), ein Pfad zu einem Bild auf diesem Home Assistant (/local/zabbix.png, Datei in config/www) oder eine Webadresse. Leer = Icon der Kategorie. Benötigt Benachrichtigungszentrale 0.3.0-beta.3 oder neuer.",
           "zabbix_url": "Optional. Für die Links im Dashboard und in Benachrichtigungen. Leer = Adresse, die Zabbix selbst mitschickt (Makro ZABBIX.URL).",
+          "api_url": "Optional. Adresse, unter der Home Assistant die Zabbix-API erreicht. Leer = die Adresse der Zabbix-Oberfläche oben.",
+          "api_token": "Optional. Schaltet die Popups mit Werten und Diagrammen frei, wenn du im Dashboard auf einen Host klickst. Das Token legst du in Zabbix für einen Benutzer mit reinen Leserechten an. Es bleibt in Home Assistant und geht nie an den Browser.",
           "show_dashboard": "Zeigt offene Probleme, betroffene Hosts und Links zu Zabbix. Nur für Administratoren sichtbar, Farben folgen dem Theme von Home Assistant."
         }
       }

@@ -15,16 +15,22 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
 
+from .api import ZabbixApi
 from .const import (
     ATTR_ENTRY_ID,
     ATTR_EVENT_ID,
     CONF_WEBHOOK_ID,
     DOMAIN,
+    KEY_APIS,
+    OPT_API_TOKEN,
+    OPT_API_URL,
     OPT_SHOW_PANEL,
+    OPT_ZABBIX_URL,
     SERVICE_DISMISS,
 )
 from .hub import ZabbixHub
 from .panel import async_set_panel
+from .ws import async_register_commands
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -43,7 +49,7 @@ DISMISS_SCHEMA = vol.Schema(
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Register the integration-wide services."""
+    """Register the integration-wide services and websocket commands."""
 
     async def _dismiss(call: ServiceCall) -> None:
         event_id = call.data[ATTR_EVENT_ID].strip()
@@ -70,7 +76,21 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async_register_admin_service(
         hass, DOMAIN, SERVICE_DISMISS, _dismiss, schema=DISMISS_SCHEMA
     )
+    async_register_commands(hass)
     return True
+
+
+def _set_api(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Create the read-only API client for the host popups when a token is set."""
+    apis: dict[str, ZabbixApi] = hass.data.setdefault(DOMAIN, {}).setdefault(KEY_APIS, {})
+    token = str(entry.options.get(OPT_API_TOKEN, "")).strip()
+    url = str(entry.options.get(OPT_API_URL, "")).strip() or str(
+        entry.options.get(OPT_ZABBIX_URL, "")
+    ).strip()
+    if token and url:
+        apis[entry.entry_id] = ZabbixApi(hass, url, token)
+    else:
+        apis.pop(entry.entry_id, None)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ZabbixConfigEntry) -> bool:
@@ -87,6 +107,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZabbixConfigEntry) -> bo
         hub.async_handle_webhook,
         allowed_methods=["POST"],
     )
+    _set_api(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await async_set_panel(hass, entry.entry_id, entry.options.get(OPT_SHOW_PANEL, True))
     entry.async_on_unload(entry.add_update_listener(_async_reload))
@@ -98,6 +119,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ZabbixConfigEntry) -> b
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
         webhook.async_unregister(hass, entry.data[CONF_WEBHOOK_ID])
+        hass.data.get(DOMAIN, {}).get(KEY_APIS, {}).pop(entry.entry_id, None)
         await entry.runtime_data.async_save()
         await async_set_panel(hass, entry.entry_id, False)
     return unloaded
