@@ -108,7 +108,8 @@ def select_items(items: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], lis
 
 
 def downsample(points: list[tuple[float, float]], limit: int = MAX_POINTS) -> list[list[float]]:
-    """Average neighbouring points down to at most ``limit`` points."""
+    """Average neighbouring points down to at most ``limit`` points (sorted by time)."""
+    points = sorted(points, key=lambda point: point[0])
     if len(points) <= limit:
         return [[t, v] for t, v in points]
     size = len(points) / limit
@@ -188,6 +189,7 @@ class ZabbixApi:
             value = _float(row.get(value_key))
             if value is not None:
                 points.append((float(row["clock"]), value))
+        # trend.get has no sort option and returns rows in no fixed order
         return downsample(points)
 
     async def host_detail(self, hostid: str, range_key: str) -> dict[str, Any]:
