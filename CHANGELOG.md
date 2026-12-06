@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+- The Zabbix dashboard has **views** now, switched with a pill bar below the status header: *Problems* (as before), *Hosts*, *Smart home* and *Batteries*.
+  - *Hosts* and *Smart home* need a sensor whose `result` attribute is the Zabbix `host.get` list (`hostid`, `host`, `name`, `status`, `maintenance_status`); without it only *Problems* and *Batteries* are shown. Hosts whose technical name starts with `ha-` count as smart-home devices (grouped by category, with a problem count on every host card), all others as servers and network.
+  - *Batteries* lists every Home Assistant battery sensor, lowest first, with a bar and colour (red below 15 %, yellow below 30 %). Mobile app devices are skipped.
+- New look: status header with the overall state, theme-aware gradients, a donut for the host states, icons per device, hover effect on cards. The problem list works as before.
+
 ## 0.2.0
 
 - New **Zabbix dashboard** in the sidebar (admins), shipped with the integration, no setup. Shows open problems by severity, affected hosts, last event, links to the Zabbix frontend and to each problem, a severity filter and one tab per Zabbix source. Colours follow the Home Assistant theme. Can be switched off with *Show dashboard in the sidebar*.
