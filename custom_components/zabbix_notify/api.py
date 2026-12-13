@@ -20,7 +20,6 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 RANGES: dict[str, int] = {"1h": 3600, "6h": 21600, "24h": 86400, "7d": 604800}
 MAX_POINTS = 150
-HISTORY_LIMIT = 5000
 CACHE_TTL = 20
 MAX_METRICS = 12
 MAX_CHARTS = 4
@@ -28,14 +27,11 @@ MIN_CHARTS = 2
 
 _NUMERIC = ("0", "3")  # float, unsigned
 
-# CPU modes (idle, user, iowait ...) are parts of the load, not the utilization itself.
-_CPU_TOTAL = r"^(?!.*\b(idle|user|iowait|steal|nice|softirq|interrupt|guest)\b)"
-
 # What a host popup shows, in this order: (label, regex on "name key", chart, text allowed).
 # The first matching item of each rule is used, so a new host with a known template needs no
 # setup. Hosts without any match fall back to their first numeric items.
 RULES: tuple[tuple[str, str, bool, bool], ...] = (
-    ("cpu", _CPU_TOTAL + r".*cpu.*(utili[sz]ation|util\b|usage|auslastung)", True, False),
+    ("cpu", r"cpu.*(utili[sz]ation|util\b|usage|auslastung)", True, False),
     ("memory", r"memory.*(utili[sz]ation|util\b|pused|usage)|(utili[sz]ation|pused).*memory|\bram\b", True, False),
     ("load", r"load average|cpu load|load.*avg|\bload\b", True, False),
     ("disk", r"pused|space.*util|disk.*util", True, False),
@@ -175,8 +171,6 @@ class ZabbixApi:
             )
             value_key = "value_avg"
         else:
-            # Newest first: a very dense item hits the limit, and then the chart should end
-            # at "now" and lose the start of the range, not the other way round.
             rows = await self.call(
                 "history.get",
                 {
@@ -184,9 +178,9 @@ class ZabbixApi:
                     "history": int(item["value_type"]),
                     "time_from": start,
                     "sortfield": "clock",
-                    "sortorder": "DESC",
+                    "sortorder": "ASC",
                     "output": ["clock", "value"],
-                    "limit": HISTORY_LIMIT,
+                    "limit": 3000,
                 },
             )
             value_key = "value"
@@ -195,7 +189,7 @@ class ZabbixApi:
             value = _float(row.get(value_key))
             if value is not None:
                 points.append((float(row["clock"]), value))
-        # trend.get has no sort option and history.get is read newest first: downsample sorts
+        # trend.get has no sort option and returns rows in no fixed order
         return downsample(points)
 
     async def host_detail(self, hostid: str, range_key: str) -> dict[str, Any]:
