@@ -6,6 +6,8 @@
  * (picked by the integration from the host's items) and the history of the main values.
  * While the popup is open it reloads every minute, so values and charts stay live.
  * Colours and radii come from the variables of the panel, so it follows the Home Assistant theme.
+ * On phones (below 600 px) it is a bottom sheet with a compact header, two value columns,
+ * safe-area padding and 44 px touch targets.
  */
 
 const REFRESH_MS = 60000;
@@ -99,7 +101,7 @@ const TEXTS = {
 };
 
 const CSS = `
-:host { position: fixed; inset: 0; z-index: 20; display: block; }
+:host { position: fixed; inset: 0; z-index: 20; display: block; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 * { box-sizing: border-box; }
 .backdrop {
   position: absolute; inset: 0; display: grid; place-items: center; padding: 16px;
@@ -112,6 +114,7 @@ const CSS = `
   --accent: var(--zx-accent, var(--primary-color, #03a9f4));
   --radius: var(--zx-radius, var(--ha-card-border-radius, 18px));
   width: min(980px, 100%); max-height: min(92vh, 900px); overflow: auto;
+  overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
   background: var(--primary-background-color); color: var(--primary-text-color);
   border: 1px solid var(--border); border-radius: var(--radius);
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
@@ -138,7 +141,7 @@ const CSS = `
   font: inherit; cursor: pointer; text-decoration: none; color: var(--primary-text-color);
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
 }
-.icon-btn { width: 38px; height: 38px; border-radius: 50%; border: none; background: transparent; color: var(--muted); padding: 0; }
+.icon-btn { width: 38px; height: 38px; border-radius: 50%; border: none; background: transparent; color: var(--muted); padding: 0; flex: none; }
 .icon-btn:hover { background: color-mix(in srgb, var(--primary-text-color) 8%, transparent); color: var(--primary-text-color); }
 .btn { padding: 8px 14px; border-radius: 12px; border: 1px solid var(--border); background: var(--card); font-size: 14px; }
 .btn:hover { filter: brightness(0.96); }
@@ -179,7 +182,7 @@ h3 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
 .chart .ch { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .chart .cn { font-weight: 600; font-size: 14px; overflow-wrap: anywhere; }
 .chart .cv { font-weight: 650; font-size: 16px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.plot { position: relative; margin-top: 8px; height: 96px; touch-action: pan-y; cursor: crosshair; }
+.plot { position: relative; margin-top: 8px; height: 96px; touch-action: pan-y; cursor: crosshair; -webkit-user-select: none; user-select: none; }
 .plot svg { width: 100%; height: 100%; display: block; overflow: visible; }
 .plot .grid { stroke: color-mix(in srgb, var(--primary-text-color) 14%, transparent); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .plot .line { fill: none; stroke: var(--c); stroke-width: 2; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
@@ -191,7 +194,7 @@ h3 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
   padding: 3px 8px; border-radius: 8px; font-size: 12px; background: var(--card); border: 1px solid var(--border); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
 }
 .plot .empty { height: 100%; display: grid; place-items: center; color: var(--muted); font-size: 13px; }
-.stats { display: flex; gap: 14px; margin-top: 6px; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.stats { display: flex; gap: 14px; margin-top: 6px; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; flex-wrap: wrap; }
 .stats b { color: var(--primary-text-color); font-weight: 600; }
 
 .foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 18px 14px; color: var(--muted); font-size: 13px; }
@@ -201,14 +204,41 @@ h3 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
 .msg { padding: 28px 18px; text-align: center; color: var(--muted); }
 .msg.err { color: var(--primary-text-color); }
 .msg ha-icon { --mdc-icon-size: 34px; display: block; margin: 0 auto 8px; }
+@supports (height: 1dvh) {
+  .sheet { max-height: min(92dvh, 900px); }
+}
+@media (pointer: coarse) {
+  .icon-btn { width: 44px; height: 44px; }
+  .btn { min-height: 44px; }
+  .range .chip { min-height: 40px; padding: 6px 15px; }
+}
 @media (prefers-reduced-motion: no-preference) {
   .live i { animation: pulse 2s ease-in-out infinite; }
   @keyframes pulse { 50% { opacity: 0.35; } }
 }
 @media (max-width: 600px) {
   .backdrop { padding: 0; align-items: end; }
-  .sheet { max-height: 94vh; border-radius: var(--radius) var(--radius) 0 0; }
+  .sheet { max-height: 94vh; border-radius: var(--radius) var(--radius) 0 0; border-bottom: none; }
+  @supports (height: 1dvh) { .sheet { max-height: 94dvh; } }
+  .head { padding: 12px 8px 12px 14px; gap: 10px; }
+  .head .ico { width: 40px; height: 40px; border-radius: 13px; }
+  .head .ico ha-icon { --mdc-icon-size: 22px; }
+  .head h2 { font-size: 18px; }
+  /* "Open in Zabbix" shrinks to an icon button */
+  .head .btn { width: 44px; min-width: 44px; height: 44px; padding: 0; border-radius: 50%; }
+  .head .btn .lbl { display: none; }
+  .body { padding: 14px 14px 8px; gap: 16px; }
+  .values { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .tile { padding: 10px 12px; }
+  .tile .tv { font-size: 20px; }
+  .tile .tv.text { font-size: 14px; }
+  .problems li { padding: 10px 12px 10px 18px; }
+  .problems .pn { flex-basis: 100%; }
   .charts { grid-template-columns: 1fr; }
+  .chart { padding: 12px 12px 10px; }
+  .foot { padding: 10px 14px calc(14px + var(--zx-safe-b, env(safe-area-inset-bottom, 0px))); gap: 8px; }
+  .foot .sp { display: none; }
+  .foot .btn { margin-left: auto; }
 }
 `;
 
@@ -396,7 +426,7 @@ class ZabbixHostPopup extends HTMLElement {
             ${host.groups.map((g) => `<span>${esc(g)}</span>`).join('<span aria-hidden="true">·</span>')}
             ${host.tags.map((tag) => `<span class="tag">${esc(tag.tag)}${tag.value ? `: ${esc(tag.value)}` : ""}</span>`).join("")}
           </div></div>
-        ${link ? `<a class="btn" href="${esc(link)}" target="_blank" rel="noopener noreferrer">${icon("mdi:open-in-new")}${esc(t.open_zabbix)}</a>` : ""}
+        ${link ? `<a class="btn" href="${esc(link)}" target="_blank" rel="noopener noreferrer" title="${esc(t.open_zabbix)}" aria-label="${esc(t.open_zabbix)}">${icon("mdi:open-in-new")}<span class="lbl">${esc(t.open_zabbix)}</span></a>` : ""}
         ${closeBtn}</div>`;
 
     const problemsHtml = problems.length
