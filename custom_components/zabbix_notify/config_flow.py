@@ -32,6 +32,7 @@ from .const import (
     OPT_NOTIFY_PROBLEM,
     OPT_NOTIFY_RESOLVED,
     OPT_NOTIFY_UPDATE,
+    OPT_PANEL_ADMIN_ONLY,
     OPT_PERSISTENT,
     OPT_REGENERATE,
     OPT_SHOW_PANEL,
@@ -163,6 +164,9 @@ class ZabbixNotifyOptionsFlow(OptionsFlow):
                 vol.Optional(OPT_ICON, default=options.get(OPT_ICON, "")): str,
                 vol.Optional(
                     OPT_SHOW_PANEL, default=options.get(OPT_SHOW_PANEL, True)
+                ): bool,
+                vol.Optional(
+                    OPT_PANEL_ADMIN_ONLY, default=options.get(OPT_PANEL_ADMIN_ONLY, True)
                 ): bool,
                 vol.Optional(
                     OPT_NOTIFY_PROBLEM, default=list(options.get(OPT_NOTIFY_PROBLEM, []))
