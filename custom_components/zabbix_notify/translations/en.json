@@ -28,6 +28,7 @@
           "api_token": "Zabbix API token (read only)",
           "icon": "Icon of the notifications",
           "show_dashboard": "Show the “Zabbix” dashboard in the sidebar",
+          "panel_admin_only": "Dashboard for administrators only",
           "notify_problem": "Push services for new problems",
           "notify_update": "Push services for problem updates",
           "notify_resolved": "Push services for resolved problems",
@@ -41,7 +42,8 @@
           "zabbix_url": "Optional. Used for the links in the dashboard and in notifications. Empty = the address Zabbix sends itself (macro ZABBIX.URL).",
           "api_url": "Optional. Address Home Assistant uses to reach the Zabbix API. Empty = the address of the Zabbix frontend above.",
           "api_token": "Optional. Enables the popups with values and charts when you click a host in the dashboard. Create the token in Zabbix for a user with read access only. It stays in Home Assistant and is never sent to the browser.",
-          "show_dashboard": "Shows open problems, affected hosts and links to Zabbix. Visible to administrators only, colours follow the Home Assistant theme."
+          "show_dashboard": "Shows open problems, affected hosts and links to Zabbix. Colours follow the Home Assistant theme.",
+          "panel_admin_only": "Default: on. Turn it off to release the dashboard and the host popups to non-administrators as well. Who may then see it is controlled by an access tool such as Warden (panel list of the group). Without such a tool every user can see it."
         }
       }
     },

@@ -24,6 +24,7 @@ from .const import (
     KEY_APIS,
     OPT_API_TOKEN,
     OPT_API_URL,
+    OPT_PANEL_ADMIN_ONLY,
     OPT_SHOW_PANEL,
     OPT_ZABBIX_URL,
     SERVICE_DISMISS,
@@ -109,7 +110,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ZabbixConfigEntry) -> bo
     )
     _set_api(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    await async_set_panel(hass, entry.entry_id, entry.options.get(OPT_SHOW_PANEL, True))
+    await async_set_panel(
+        hass,
+        entry.entry_id,
+        entry.options.get(OPT_SHOW_PANEL, True),
+        entry.options.get(OPT_PANEL_ADMIN_ONLY, True),
+    )
     entry.async_on_unload(entry.add_update_listener(_async_reload))
     return True
 
