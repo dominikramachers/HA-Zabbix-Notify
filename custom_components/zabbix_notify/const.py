@@ -20,6 +20,7 @@ OPT_NOTIFY_UPDATE = "notify_update"
 OPT_NOTIFY_RESOLVED = "notify_resolved"
 OPT_REGENERATE = "regenerate_token"
 OPT_SHOW_PANEL = "show_dashboard"
+OPT_PANEL_ADMIN_ONLY = "panel_admin_only"
 OPT_ZABBIX_URL = "zabbix_url"
 OPT_API_URL = "api_url"
 OPT_API_TOKEN = "api_token"
@@ -74,6 +75,8 @@ PANEL_SCRIPT = "zabbix-notify-panel.js"
 
 # Read-only Zabbix API clients for the host popups, per config entry (hass.data[DOMAIN])
 KEY_APIS = "apis"
+# Per config entry: does the dashboard (and its host popups) need an administrator?
+KEY_PANEL_ADMIN = "panel_admin"
 
 # Service to drop a problem whose recovery was never received
 SERVICE_DISMISS = "dismiss_problem"

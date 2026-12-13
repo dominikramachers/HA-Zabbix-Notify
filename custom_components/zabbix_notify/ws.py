@@ -9,14 +9,24 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
 
 from .api import RANGES, ZabbixApi, ZabbixApiError
-from .const import DOMAIN, KEY_APIS
+from .const import DOMAIN, KEY_APIS, KEY_PANEL_ADMIN
 
 
-def _api_for(hass: HomeAssistant, entry_id: str | None) -> ZabbixApi | None:
+def _api_for(
+    hass: HomeAssistant, entry_id: str | None
+) -> tuple[str | None, ZabbixApi | None]:
     apis: dict[str, ZabbixApi] = hass.data.get(DOMAIN, {}).get(KEY_APIS, {})
     if entry_id:
-        return apis.get(entry_id)
-    return next(iter(apis.values()), None)
+        return entry_id, apis.get(entry_id)
+    for key, api in apis.items():
+        return key, api
+    return None, None
+
+
+def _admin_only(hass: HomeAssistant, entry_id: str | None) -> bool:
+    """Administrators only, unless the source released the dashboard for others."""
+    flags: dict[str, bool] = hass.data.get(DOMAIN, {}).get(KEY_PANEL_ADMIN, {})
+    return flags.get(entry_id, True) if entry_id else True
 
 
 @websocket_api.websocket_command(
@@ -27,11 +37,15 @@ def _api_for(hass: HomeAssistant, entry_id: str | None) -> ZabbixApi | None:
         vol.Optional("entry_id"): cv.string,
     }
 )
-@websocket_api.require_admin
 @websocket_api.async_response
 async def ws_host_detail(hass: HomeAssistant, connection, msg: dict) -> None:
     """Values and chart data of one Zabbix host."""
-    api = _api_for(hass, msg.get("entry_id"))
+    entry_id, api = _api_for(hass, msg.get("entry_id"))
+    if not connection.user.is_admin and _admin_only(hass, entry_id):
+        connection.send_error(
+            msg["id"], websocket_api.ERR_UNAUTHORIZED, "Unauthorized"
+        )
+        return
     if api is None:
         connection.send_error(msg["id"], "not_configured", "No Zabbix API token is set")
         return
