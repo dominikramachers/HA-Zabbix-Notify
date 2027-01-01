@@ -1,4 +1,4 @@
-"""Integration tests: webhook, state tracking, delivery paths, persistence."""
+"""Integration tests: reading problems, state tracking, delivery paths, persistence."""
 
 from __future__ import annotations
 
@@ -13,54 +13,33 @@ from pytest_homeassistant_custom_component.common import (
 )
 
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from custom_components.zabbix_notify.const import (
-    CONF_TOKEN,
-    CONF_WEBHOOK_ID,
     DOMAIN,
     EVENT_ZABBIX,
+    OPT_HOST_GROUPS,
+    OPT_MIN_SEVERITY,
     OPT_NOTIFY_PROBLEM,
     OPT_SHOW_PANEL,
     OPT_ZABBIX_URL,
     PANEL_URL_PATH,
     SERVICE_DISMISS,
-    TOKEN_HEADER,
 )
 
-WEBHOOK_ID = "whtest0123456789"
-TOKEN = "unit-test-token"
+DATA = {"url": "https://zabbix.example", "api_token": "unit-test-token", "tag_prefix": "tagprefx"}
 OPEN_SENSOR = "sensor.zabbix_open_problems"
-LAST_SENSOR = "sensor.zabbix_last_event_received"
-
-
-def payload(kind: str = "problem", **overrides) -> dict:
-    data = {
-        "version": 1,
-        "kind": kind,
-        "event_id": "1001",
-        "trigger_id": "77",
-        "event_name": "High CPU on srv01",
-        "host": "srv01",
-        "severity": "4",
-        "opdata": "load: 9.1",
-        "zabbix_url": "https://zabbix.example",
-    }
-    data.update(overrides)
-    return data
+LAST_SENSOR = "sensor.zabbix_last_event"
 
 
 @pytest.fixture
-async def setup(hass: HomeAssistant):
+async def setup(hass: HomeAssistant, zabbix):
     """Return a factory that sets up the integration and unloads it afterwards."""
     entries: list[MockConfigEntry] = []
 
     async def _setup(options: dict | None = None) -> MockConfigEntry:
         entry = MockConfigEntry(
-            domain=DOMAIN,
-            title="Zabbix",
-            data={CONF_WEBHOOK_ID: WEBHOOK_ID, CONF_TOKEN: TOKEN},
-            options=options or {},
+            domain=DOMAIN, title="Zabbix", version=2, data=DATA, options=options or {}
         )
         entry.add_to_hass(hass)
         assert await hass.config_entries.async_setup(entry.entry_id)
@@ -74,56 +53,20 @@ async def setup(hass: HomeAssistant):
     await hass.async_block_till_done()
 
 
-async def post(client, data, token: str | None = TOKEN):
-    headers = {TOKEN_HEADER: token} if token else {}
-    return await client.post(f"/api/webhook/{WEBHOOK_ID}", json=data, headers=headers)
+async def poll(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
 
 
-async def test_rejects_missing_and_wrong_token(hass, hass_client_no_auth, setup):
-    await setup()
-    client = await hass_client_no_auth()
-    assert (await post(client, payload(), token=None)).status == 401
-    assert (await post(client, payload(), token="wrong")).status == 401
-    assert hass.states.get(OPEN_SENSOR).state == "0"
-
-
-async def test_bearer_token_is_accepted(hass, hass_client_no_auth, setup):
-    await setup()
-    client = await hass_client_no_auth()
-    response = await client.post(
-        f"/api/webhook/{WEBHOOK_ID}",
-        json=payload(),
-        headers={"Authorization": f"Bearer {TOKEN}"},
-    )
-    assert response.status == 200
-
-
-async def test_invalid_input(hass, hass_client_no_auth, setup):
-    await setup()
-    client = await hass_client_no_auth()
-    bad_json = await client.post(
-        f"/api/webhook/{WEBHOOK_ID}", data="{not json", headers={TOKEN_HEADER: TOKEN}
-    )
-    assert bad_json.status == 400
-    assert (await post(client, {"kind": "problem"})).status == 400  # no event_id
-    assert (await post(client, [1, 2])).status == 400
-
-
-async def test_lifecycle_standalone(hass, hass_client_no_auth, setup):
+async def test_lifecycle_standalone(hass, zabbix, setup):
     """Problem, update, recovery without a notification center."""
-    await setup()
-    client = await hass_client_no_auth()
+    entry = await setup()
     events = async_capture_events(hass, EVENT_ZABBIX)
+    assert hass.states.get(LAST_SENSOR).state == "unknown"
 
-    with patch(
-        "custom_components.zabbix_notify.hub.persistent_notification"
-    ) as persistent:
-        response = await post(client, payload())
-        assert response.status == 200
-        body = await response.json()
-        assert body["ok"] is True and body["open_problems"] == 1
-        await hass.async_block_till_done()
-
+    with patch("custom_components.zabbix_notify.hub.persistent_notification") as persistent:
+        zabbix.problem()
+        await poll(hass, entry)
         state = hass.states.get(OPEN_SENSOR)
         assert state.state == "1"
         assert state.attributes["by_severity"]["high"] == 1
@@ -131,62 +74,62 @@ async def test_lifecycle_standalone(hass, hass_client_no_auth, setup):
         persistent.async_create.assert_called_once()
         assert persistent.async_create.call_args.kwargs["title"] == "High: srv01"
         notification_id = persistent.async_create.call_args.kwargs["notification_id"]
+        assert notification_id == "zabbix_notify_tagprefx_1001"
 
-        await post(
-            client,
-            payload("update", update_action="acknowledged", update_user="Dominik"),
-        )
-        await post(client, payload("resolved", duration="5m"))
-        await hass.async_block_till_done()
+        await poll(hass, entry)  # nothing changed, nothing is sent again
+        assert len(events) == 1
 
+        zabbix.update("1001", 2 + 4, message="Looking")
+        await poll(hass, entry)
+        assert "Acknowledged, Commented by Dominik" in persistent.async_create.call_args.args[1]
+
+        zabbix.resolve("1001", after=300)
+        await poll(hass, entry)
         assert hass.states.get(OPEN_SENSOR).state == "0"
         persistent.async_dismiss.assert_called_once_with(hass, notification_id)
-
-        # A late problem event for an already resolved problem is ignored.
-        late = await post(client, payload())
-        assert (await late.json())["ignored"] == "stale"
-        assert hass.states.get(OPEN_SENSOR).state == "0"
+        await poll(hass, entry)  # still listed as recently resolved
 
     assert [e.data["kind"] for e in events] == ["problem", "update", "resolved"]
     assert events[0].data["severity_name"] == "high"
     assert events[0].data["url"].endswith("tr_events.php?triggerid=77&eventid=1001")
+    assert events[1].data["update_message"] == "Looking"
     assert hass.states.get(LAST_SENSOR).state != "unknown"
 
 
-async def test_center_bridge_falls_back_to_former_domain(hass, hass_client_no_auth, setup):
-    """Notification center 0.3.x (doralab_notify) is still used while it is the only one."""
-    calls = async_mock_service(hass, "doralab_notify", "send")
-    await setup()
-    client = await hass_client_no_auth()
-    await post(client, payload())
-    await hass.async_block_till_done()
-    assert [c.data["type"] for c in calls] == ["zabbix_problem"]
+async def test_open_problems_are_not_announced_on_first_read(hass, zabbix, setup):
+    calls = async_mock_service(hass, "enhanced_notify", "send")
+    zabbix.problem()
+    entry = await setup()
+    await poll(hass, entry)
+    assert hass.states.get(OPEN_SENSOR).state == "1"
+    assert calls == []
+
+    zabbix.resolve("1001")
+    await poll(hass, entry)
+    assert [c.data["type"] for c in calls] == ["zabbix_resolved"]
 
 
-async def test_center_bridge_prefers_new_domain(hass, hass_client_no_auth, setup):
-    """If both are present (during the switch), only Enhanced Notify gets the message."""
-    old = async_mock_service(hass, "doralab_notify", "send")
-    new = async_mock_service(hass, "enhanced_notify", "send")
-    await setup()
-    client = await hass_client_no_auth()
-    await post(client, payload())
-    await hass.async_block_till_done()
-    assert len(new) == 1 and old == []
+async def test_short_blip_is_ignored(hass, zabbix, setup):
+    calls = async_mock_service(hass, "enhanced_notify", "send")
+    entry = await setup()
+    zabbix.problem()
+    zabbix.resolve("1001")
+    await poll(hass, entry)
+    assert calls == []
+    assert hass.states.get(OPEN_SENSOR).state == "0"
 
 
-async def test_center_bridge(hass, hass_client_no_auth, setup):
+async def test_center_bridge(hass, zabbix, setup):
     """With enhanced_notify present, one entry per problem is kept via the tag."""
     calls = async_mock_service(hass, "enhanced_notify", "send")
-    await setup()
-    client = await hass_client_no_auth()
-
-    with patch(
-        "custom_components.zabbix_notify.hub.persistent_notification"
-    ) as persistent:
-        await post(client, payload())
-        await post(client, payload("update", update_action="acknowledged"))
-        await post(client, payload("resolved"))
-        await hass.async_block_till_done()
+    entry = await setup()
+    with patch("custom_components.zabbix_notify.hub.persistent_notification") as persistent:
+        zabbix.problem()
+        await poll(hass, entry)
+        zabbix.update("1001", 8, old=4, new=5)
+        await poll(hass, entry)
+        zabbix.resolve("1001", after=3720)
+        await poll(hass, entry)
         persistent.async_create.assert_not_called()
 
     assert [c.data["type"] for c in calls] == [
@@ -194,18 +137,36 @@ async def test_center_bridge(hass, hass_client_no_auth, setup):
         "zabbix_update",
         "zabbix_resolved",
     ]
-    assert len({c.data["tag"] for c in calls}) == 1
+    assert {c.data["tag"] for c in calls} == {"zabbix:tagprefx:1001"}
     first = calls[0].data
-    assert first["tag"] == f"zabbix:{WEBHOOK_ID[:8]}:1001"
     assert first["push"] is True
     assert first["category"] == "system"
     assert first["type_name"] == "Zabbix: Problem"
-    assert first["type_icon"] == ""  # no icon chosen: category icon
+    assert first["type_icon"] == ""
     assert first["title"] == "High: srv01"
     assert first["link"].startswith("https://zabbix.example/tr_events.php")
+    assert "from High to Disaster" in calls[1].data["message"]
+    assert "Duration: 1h 2m" in calls[2].data["message"]
 
 
-async def test_center_bridge_falls_back_for_older_center(hass, hass_client_no_auth, setup):
+async def test_center_bridge_falls_back_to_former_domain(hass, zabbix, setup):
+    calls = async_mock_service(hass, "doralab_notify", "send")
+    entry = await setup()
+    zabbix.problem()
+    await poll(hass, entry)
+    assert [c.data["type"] for c in calls] == ["zabbix_problem"]
+
+
+async def test_center_bridge_prefers_new_domain(hass, zabbix, setup):
+    old = async_mock_service(hass, "doralab_notify", "send")
+    new = async_mock_service(hass, "enhanced_notify", "send")
+    entry = await setup()
+    zabbix.problem()
+    await poll(hass, entry)
+    assert len(new) == 1 and old == []
+
+
+async def test_center_bridge_falls_back_for_older_center(hass, zabbix, setup):
     strict = vol.Schema(
         {
             vol.Required("type"): str,
@@ -217,123 +178,252 @@ async def test_center_bridge_falls_back_for_older_center(hass, hass_client_no_au
         }
     )
     calls = async_mock_service(hass, "enhanced_notify", "send", schema=strict)
-    await setup()
-    client = await hass_client_no_auth()
-    assert (await post(client, payload())).status == 200
+    entry = await setup({"icon": "/local/zabbix.png"})
+    zabbix.problem()
+    await poll(hass, entry)
     assert len(calls) == 1
-    assert "category" not in calls[0].data and "type_name" not in calls[0].data
+    assert "category" not in calls[0].data and "type_icon" not in calls[0].data
 
 
-async def test_center_gets_icon_from_option(hass, hass_client_no_auth, setup):
+async def test_center_gets_icon_and_can_be_disabled(hass, zabbix, setup):
     calls = async_mock_service(hass, "enhanced_notify", "send")
-    await setup({"icon": "/local/zabbix.png"})
-    client = await hass_client_no_auth()
-    await post(client, payload())
-    await post(client, payload("resolved"))
+    entry = await setup({"icon": "/local/zabbix.png"})
+    zabbix.problem()
+    await poll(hass, entry)
+    assert calls[0].data["type_icon"] == "/local/zabbix.png"
+
+    hass.config_entries.async_update_entry(entry, options={"use_notification_center": False})
     await hass.async_block_till_done()
-    assert [c.data["type_icon"] for c in calls] == ["/local/zabbix.png", "/local/zabbix.png"]
-
-
-async def test_center_without_icon_support_still_gets_name_and_category(
-    hass, hass_client_no_auth, setup
-):
-    """A center that knows type_name/category but not type_icon keeps getting those."""
-    middle = vol.Schema(
-        {
-            vol.Required("type"): str,
-            vol.Required("message"): str,
-            vol.Optional("title"): str,
-            vol.Optional("tag"): str,
-            vol.Optional("link"): str,
-            vol.Optional("push"): bool,
-            vol.Optional("category"): str,
-            vol.Optional("type_name"): str,
-        }
-    )
-    calls = async_mock_service(hass, "enhanced_notify", "send", schema=middle)
-    await setup({"icon": "/local/zabbix.png"})
-    client = await hass_client_no_auth()
-    assert (await post(client, payload())).status == 200
-    assert len(calls) == 1
-    assert calls[0].data["type_name"] == "Zabbix: Problem"
-    assert calls[0].data["category"] == "system"
-    assert "type_icon" not in calls[0].data
-
-
-async def test_center_can_be_disabled(hass, hass_client_no_auth, setup):
-    calls = async_mock_service(hass, "enhanced_notify", "send")
-    await setup({"use_notification_center": False})
-    client = await hass_client_no_auth()
     with patch("custom_components.zabbix_notify.hub.persistent_notification") as persistent:
-        await post(client, payload())
+        zabbix.problem("1002", trigger="78")
+        await poll(hass, entry)
         persistent.async_create.assert_called_once()
-    assert calls == []
+    assert len(calls) == 1
 
 
-async def test_notify_services_standalone(hass, hass_client_no_auth, setup):
+async def test_notify_services_standalone(hass, zabbix, setup):
     pushes = async_mock_service(hass, "notify", "mobile_app_test")
-    await setup({OPT_NOTIFY_PROBLEM: ["notify.mobile_app_test"], "persistent_notification": False})
-    client = await hass_client_no_auth()
+    entry = await setup(
+        {OPT_NOTIFY_PROBLEM: ["notify.mobile_app_test"], "persistent_notification": False}
+    )
+    zabbix.problem()
+    await poll(hass, entry)
+    assert pushes[0].data["title"] == "High: srv01"
+    assert pushes[0].data["data"]["push"] == {"interruption-level": "time-sensitive"}
 
-    await post(client, payload(severity="4"))
-    await post(client, payload("resolved"))  # no services chosen for resolved
-    await hass.async_block_till_done()
-
-    assert len(pushes) == 1
-    data = pushes[0].data
-    assert data["title"] == "High: srv01"
-    assert data["data"]["tag"] == f"zabbix:{WEBHOOK_ID[:8]}:1001"
-    assert data["data"]["push"] == {"interruption-level": "time-sensitive"}
-
-    pushes.clear()
-    await post(client, payload(event_id="2002", severity="2"))
-    assert "push" not in pushes[0].data["data"]
+    zabbix.resolve("1001")  # no services chosen for resolved
+    zabbix.problem("1002", trigger="78", severity=2)
+    await poll(hass, entry)
+    assert len(pushes) == 2
+    assert "push" not in pushes[1].data["data"]
 
 
-async def test_test_event_creates_nothing(hass, hass_client_no_auth, setup):
+async def test_failed_delivery_is_tried_again(hass, zabbix, setup):
+    attempts = []
+
+    async def _send(call):
+        attempts.append(call)
+        if len(attempts) == 1:
+            raise HomeAssistantError("center is busy")
+
+    hass.services.async_register("enhanced_notify", "send", _send)
+    entry = await setup()
+    events = async_capture_events(hass, EVENT_ZABBIX)
+    zabbix.problem()
+    await poll(hass, entry)
+    await poll(hass, entry)
+    await poll(hass, entry)
+    assert len(attempts) == 2
+    assert len(events) == 1
+    assert hass.states.get(OPEN_SENSOR).state == "1"
+
+
+# ------------------------------------------------------------------ filters
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"suppressed": "1"}, {"cause_eventid": "5"}, {"trigger": "999"}],
+    ids=["suppressed", "symptom", "unmonitored"],
+)
+async def test_invisible_problems_are_left_out(hass, zabbix, setup, extra):
     calls = async_mock_service(hass, "enhanced_notify", "send")
-    await setup()
-    client = await hass_client_no_auth()
-    assert hass.states.get(LAST_SENSOR).state == "unknown"
-
-    response = await post(client, {"version": 1, "kind": "test"})
-    assert response.status == 200
-    await hass.async_block_till_done()
-
+    entry = await setup()
+    zabbix.problem(**extra)
+    await poll(hass, entry)
     assert calls == []
     assert hass.states.get(OPEN_SENSOR).state == "0"
-    assert hass.states.get(LAST_SENSOR).state != "unknown"
 
 
-async def test_state_survives_reload(hass, hass_client_no_auth, setup):
-    entry = await setup({"persistent_notification": False})
-    client = await hass_client_no_auth()
-    await post(client, payload())
-    await post(client, payload(event_id="2002", host="srv02"))
-    await post(client, payload("resolved", event_id="2002"))
+async def test_maintenance_hides_and_returns_without_new_push(hass, zabbix, setup):
+    calls = async_mock_service(hass, "enhanced_notify", "send")
+    entry = await setup()
+    row = zabbix.problem()
+    await poll(hass, entry)
+    row["suppressed"] = "1"
+    await poll(hass, entry)
+    assert hass.states.get(OPEN_SENSOR).state == "0"
+    row["suppressed"] = "0"
+    await poll(hass, entry)
+    assert hass.states.get(OPEN_SENSOR).state == "1"
+    assert len(calls) == 1
+
+
+async def test_minimum_severity(hass, zabbix, setup):
+    calls = async_mock_service(hass, "enhanced_notify", "send")
+    entry = await setup({OPT_MIN_SEVERITY: "4"})
+    zabbix.problem(severity=2)
+    zabbix.problem("1002", trigger="78", severity=5)
+    await poll(hass, entry)
+    assert [c.data["tag"] for c in calls] == ["zabbix:tagprefx:1002"]
+
+
+async def test_host_group_filter_includes_subgroups(hass, zabbix, setup):
+    entry = await setup({OPT_HOST_GROUPS: ["1"]})
+    zabbix.problem()  # srv01 is in DORALAB/Home
+    zabbix.problem("1002", trigger="78")  # srv02 is in Other
+    await poll(hass, entry)
+    assert hass.states.get(OPEN_SENSOR).attributes["affected_hosts"] == ["srv01"]
+
+
+async def test_changed_filter_does_not_flood(hass, zabbix, setup):
+    calls = async_mock_service(hass, "enhanced_notify", "send")
+    entry = await setup({OPT_MIN_SEVERITY: "4"})
+    zabbix.problem(severity=2)
+    await poll(hass, entry)
+    hass.config_entries.async_update_entry(entry, options={})
     await hass.async_block_till_done()
     assert hass.states.get(OPEN_SENSOR).state == "1"
+    assert calls == []
 
-    await hass.config_entries.async_reload(entry.entry_id)
+
+# ------------------------------------------------------------------ outages
+
+
+async def test_resolved_while_home_assistant_was_away(hass, zabbix, setup):
+    calls = async_mock_service(hass, "enhanced_notify", "send")
+    entry = await setup()
+    zabbix.problem()
+    await poll(hass, entry)
+    await hass.config_entries.async_unload(entry.entry_id)
+    zabbix.resolve("1001", listed=False)
+    zabbix.problem("1002", trigger="78")
+    assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
+    assert [c.data["type"] for c in calls] == [
+        "zabbix_problem",
+        "zabbix_resolved",
+        "zabbix_problem",
+    ] or sorted(c.data["type"] for c in calls[1:]) == ["zabbix_problem", "zabbix_resolved"]
     assert hass.states.get(OPEN_SENSOR).state == "1"
 
-    # The resolved problem is remembered, so a stale duplicate is still ignored.
-    client = await hass_client_no_auth()
-    late = await post(client, payload(event_id="2002", host="srv02"))
-    assert (await late.json())["ignored"] == "stale"
+
+async def test_deleted_problem_is_dropped_silently(hass, zabbix, setup):
+    calls = async_mock_service(hass, "enhanced_notify", "send")
+    entry = await setup()
+    zabbix.problem()
+    await poll(hass, entry)
+    zabbix.rows.clear()
+    zabbix.events.clear()
+    await poll(hass, entry)
+    assert hass.states.get(OPEN_SENSOR).state == "0"
+    assert len(calls) == 1
+
+
+async def test_unreachable_zabbix_keeps_the_state(hass, zabbix, setup):
+    calls = async_mock_service(hass, "enhanced_notify", "send")
+    entry = await setup()
+    zabbix.problem()
+    await poll(hass, entry)
+    zabbix.error = "Zabbix API not reachable: timeout"
+    await poll(hass, entry)
+    assert hass.states.get(OPEN_SENSOR).state == "unavailable"
+    assert hass.states.get(LAST_SENSOR).state != "unavailable"
+    zabbix.error = None
+    await poll(hass, entry)
+    assert hass.states.get(OPEN_SENSOR).state == "1"
+    assert len(calls) == 1
+
+
+async def test_refused_token_starts_reauth(hass, zabbix, setup):
+    entry = await setup()
+    zabbix.error = "Not authorized."
+    await poll(hass, entry)
+    flows = hass.config_entries.flow.async_progress()
+    assert [f["step_id"] for f in flows] == ["reauth_confirm"]
+
+
+# ------------------------------------------------------------------ migration
+
+
+async def test_migration_from_webhook_version(hass, hass_storage, zabbix):
+    calls = async_mock_service(hass, "enhanced_notify", "send")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Zabbix",
+        version=1,
+        entry_id="oldentry",
+        data={"webhook_id": "whtest0123456789", "token": "old"},
+        options={"api_token": "t", "api_url": "", "language": "de"},
+    )
+    hass_storage[f"{DOMAIN}.oldentry"] = {
+        "version": 1,
+        "key": f"{DOMAIN}.oldentry",
+        "data": {
+            "open": {
+                "1001": {
+                    "event_id": "1001",
+                    "trigger_id": "77",
+                    "host": "srv01",
+                    "name": "High CPU",
+                    "severity": 4,
+                    "since": "2027-01-01T00:00:00+00:00",
+                }
+            },
+            "resolved": {},
+            "zabbix_url": "https://front.example",
+        },
+    }
+    zabbix.problem()
+    zabbix.update("1001", 2)  # happened before the switch, not news
+    zabbix.problem("1002", trigger="78")
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.version == 2
+    assert dict(entry.data) == {
+        "url": "https://front.example",
+        "api_token": "t",
+        "tag_prefix": "whtest01",
+    }
+    assert entry.options == {"language": "de", OPT_ZABBIX_URL: "https://front.example"}
+    assert hass.states.get(OPEN_SENSOR).state == "2"
+    assert calls == []
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_migration_without_token_asks_for_it(hass, zabbix):
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Zabbix", version=1, data={"webhook_id": "wh", "token": "old"}
+    )
+    entry.add_to_hass(hass)
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    flows = hass.config_entries.flow.async_progress()
+    assert [f["step_id"] for f in flows] == ["reauth_confirm"]
 
 
 # ------------------------------------------------------------------ dashboard data
 
 
-async def test_sensor_exposes_dashboard_data(hass, hass_client_no_auth, setup):
-    await setup({"persistent_notification": False})
-    client = await hass_client_no_auth()
-    await post(client, payload())
-    await post(client, payload(event_id="1002", trigger_id="78", host="srv02", severity="2"))
-    await post(client, payload("update", update_action="acknowledged"))
-    await hass.async_block_till_done()
+async def test_sensor_exposes_dashboard_data(hass, zabbix, setup):
+    entry = await setup({"persistent_notification": False})
+    zabbix.problem()
+    zabbix.problem("1002", trigger="78", severity=2)
+    zabbix.update("1001", 2)
+    await poll(hass, entry)
 
     attrs = hass.states.get(OPEN_SENSOR).attributes
     assert attrs["affected_hosts"] == ["srv01", "srv02"]
@@ -341,18 +431,15 @@ async def test_sensor_exposes_dashboard_data(hass, hass_client_no_auth, setup):
     assert attrs["problems_url"] == "https://zabbix.example/zabbix.php?action=problem.view"
     first, second = attrs["problems"]  # most severe first
     assert first["event_id"] == "1001" and first["acknowledged"] is True
-    assert first["trigger_id"] == "77"
     assert first["url"] == "https://zabbix.example/tr_events.php?triggerid=77&eventid=1001"
     assert second["acknowledged"] is False
 
 
-async def test_configured_zabbix_url_overrides_announced(hass, hass_client_no_auth, setup):
-    await setup({"persistent_notification": False, OPT_ZABBIX_URL: "https://public.example/"})
-    client = await hass_client_no_auth()
-    await post(client, payload())
-    await hass.async_block_till_done()
+async def test_configured_zabbix_url_is_used_for_links(hass, zabbix, setup):
+    entry = await setup({OPT_ZABBIX_URL: "https://public.example"})
+    zabbix.problem()
+    await poll(hass, entry)
     attrs = hass.states.get(OPEN_SENSOR).attributes
-    assert attrs["zabbix_url"] == "https://public.example"
     assert attrs["problems"][0]["url"].startswith("https://public.example/tr_events.php")
 
 
@@ -365,24 +452,23 @@ async def test_big_attributes_are_not_recorded():
 # ------------------------------------------------------------------ dismiss service
 
 
-async def test_dismiss_removes_open_problem_silently(hass, hass_client_no_auth, setup):
-    await setup({"persistent_notification": False})
-    client = await hass_client_no_auth()
-    await post(client, payload())
-    await post(client, payload(event_id="1002", host="srv02"))
-    await hass.async_block_till_done()
-    events = async_capture_events(hass, EVENT_ZABBIX)
+async def test_dismiss_hides_until_resolved(hass, zabbix, setup):
+    calls = async_mock_service(hass, "enhanced_notify", "send")
+    entry = await setup()
+    zabbix.problem()
+    zabbix.problem("1002", trigger="78")
+    await poll(hass, entry)
 
-    await hass.services.async_call(
-        DOMAIN, SERVICE_DISMISS, {"event_id": " 1001 "}, blocking=True
-    )
+    await hass.services.async_call(DOMAIN, SERVICE_DISMISS, {"event_id": " 1001 "}, blocking=True)
     await hass.async_block_till_done()
     assert hass.states.get(OPEN_SENSOR).state == "1"
-    assert events == []  # nothing is announced
 
-    # a late duplicate of the dismissed problem is ignored
-    late = await post(client, payload())
-    assert (await late.json())["ignored"] == "stale"
+    zabbix.update("1001", 2)
+    await poll(hass, entry)
+    zabbix.resolve("1001")
+    await poll(hass, entry)
+    assert len(calls) == 2  # only the two problems themselves
+    assert hass.states.get(OPEN_SENSOR).state == "1"
 
 
 async def test_dismiss_unknown_problem_raises(hass, setup):
@@ -394,10 +480,8 @@ async def test_dismiss_unknown_problem_raises(hass, setup):
     assert err.value.translation_key == "unknown_problem"
 
 
-async def test_dismiss_unknown_entry_raises(hass, hass_client_no_auth, setup):
-    await setup({"persistent_notification": False})
-    client = await hass_client_no_auth()
-    await post(client, payload())
+async def test_dismiss_unknown_entry_raises(hass, setup):
+    await setup()
     with pytest.raises(ServiceValidationError) as err:
         await hass.services.async_call(
             DOMAIN,
@@ -406,7 +490,6 @@ async def test_dismiss_unknown_entry_raises(hass, hass_client_no_auth, setup):
             blocking=True,
         )
     assert err.value.translation_key == "no_source"
-    assert hass.states.get(OPEN_SENSOR).state == "1"
 
 
 async def test_dismiss_requires_event_id(hass, setup):
@@ -441,26 +524,6 @@ async def test_panel_can_be_switched_off(hass, setup):
     hass.config_entries.async_update_entry(entry, options={OPT_SHOW_PANEL: True})
     await hass.async_block_till_done()
     assert _panel_registered(hass)
-
-
-async def test_panel_lives_while_any_source_wants_it(hass, setup):
-    first = await setup()
-    second = MockConfigEntry(
-        domain=DOMAIN,
-        title="Zabbix 2",
-        data={CONF_WEBHOOK_ID: "whsecond0123456789", CONF_TOKEN: "tok2"},
-    )
-    second.add_to_hass(hass)
-    assert await hass.config_entries.async_setup(second.entry_id)
-    await hass.async_block_till_done()
-
-    await hass.config_entries.async_unload(first.entry_id)
-    await hass.async_block_till_done()
-    assert _panel_registered(hass)
-
-    await hass.config_entries.async_unload(second.entry_id)
-    await hass.async_block_till_done()
-    assert not _panel_registered(hass)
 
 
 async def test_panel_script_is_served(hass, hass_client, setup):

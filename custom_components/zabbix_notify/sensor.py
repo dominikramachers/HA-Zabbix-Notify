@@ -1,4 +1,4 @@
-"""Sensors: open Zabbix problems, time of the last event and (with an API token) the host list."""
+"""Sensors: open Zabbix problems, time of the last event and the host list."""
 
 from __future__ import annotations
 
@@ -13,14 +13,14 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import EntityCategory
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import ZabbixConfigEntry
-from .api import ZabbixApi, ZabbixApiError
-from .const import DOMAIN, KEY_APIS, MAX_ATTRIBUTE_PROBLEMS, SEVERITY_KEYS
+from .api import ZabbixApiError
+from .const import DOMAIN, MAX_ATTRIBUTE_PROBLEMS, SEVERITY_KEYS
 from .hub import ZabbixHub
 
 _LOGGER = logging.getLogger(__name__)
@@ -35,40 +35,32 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     hub = entry.runtime_data
-    entities: list[SensorEntity] = [OpenProblemsSensor(hub), LastReceivedSensor(hub)]
-    api = hass.data.get(DOMAIN, {}).get(KEY_APIS, {}).get(entry.entry_id)
-    if api is not None:
-        entities.append(HostsSensor(hub, api))
-    async_add_entities(entities, update_before_add=True)
+    async_add_entities([OpenProblemsSensor(hub), LastReceivedSensor(hub)])
+    async_add_entities([HostsSensor(hub)], update_before_add=True)
 
 
-class _ZabbixSensor(SensorEntity):
+def _device_info(hub: ZabbixHub) -> DeviceInfo:
+    return DeviceInfo(
+        identifiers={(DOMAIN, hub.entry.entry_id)},
+        name=hub.entry.title,
+        manufacturer="Zabbix",
+        model="Zabbix API",
+    )
+
+
+class _ZabbixSensor(CoordinatorEntity[ZabbixHub], SensorEntity):
     _attr_has_entity_name = True
-    _attr_should_poll = False
 
     def __init__(self, hub: ZabbixHub, key: str) -> None:
+        super().__init__(hub)
         self._hub = hub
         self._attr_translation_key = key
         self._attr_unique_id = f"{hub.entry.entry_id}_{key}"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, hub.entry.entry_id)},
-            name=hub.entry.title,
-            manufacturer="Zabbix",
-            model="Webhook media type",
-        )
-
-    async def async_added_to_hass(self) -> None:
-        self.async_on_remove(
-            async_dispatcher_connect(self.hass, self._hub.signal, self._handle_update)
-        )
-
-    @callback
-    def _handle_update(self) -> None:
-        self.async_write_ha_state()
+        self._attr_device_info = _device_info(hub)
 
 
 class OpenProblemsSensor(_ZabbixSensor):
-    """Problems that are currently open according to the received events."""
+    """Problems that are currently open in Zabbix (unavailable while Zabbix is)."""
 
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_native_unit_of_measurement = "problems"
@@ -118,7 +110,7 @@ class OpenProblemsSensor(_ZabbixSensor):
 
 
 class LastReceivedSensor(_ZabbixSensor):
-    """When Home Assistant last heard from Zabbix (also set by the Test button)."""
+    """When the last problem, change or recovery was announced."""
 
     _attr_device_class = SensorDeviceClass.TIMESTAMP
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -126,30 +118,33 @@ class LastReceivedSensor(_ZabbixSensor):
     def __init__(self, hub: ZabbixHub) -> None:
         super().__init__(hub, "last_received")
 
+    @property
+    def available(self) -> bool:
+        return True
 
     @property
     def native_value(self) -> datetime | None:
         return self._hub.last_received
 
 
-class HostsSensor(_ZabbixSensor):
-    """Every Zabbix host, read through the API token once a minute.
+class HostsSensor(SensorEntity):
+    """Every Zabbix host, read once a minute.
 
     The dashboard builds its Hosts and Smart home views from the `result` attribute.
     """
 
-    _attr_should_poll = True
+    _attr_has_entity_name = True
+    _attr_name = "Hosts"
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_native_unit_of_measurement = "hosts"
     _attr_icon = "mdi:server-network"
     # Large and only useful live; keep it out of the recorder database.
     _unrecorded_attributes = frozenset({"result"})
 
-    def __init__(self, hub: ZabbixHub, api: ZabbixApi) -> None:
-        super().__init__(hub, "hosts")
-        self._attr_translation_key = None
-        self._attr_name = "Hosts"
-        self._api = api
+    def __init__(self, hub: ZabbixHub) -> None:
+        self._api = hub.api
+        self._attr_unique_id = f"{hub.entry.entry_id}_hosts"
+        self._attr_device_info = _device_info(hub)
         self._hosts: list[dict[str, str]] = []
 
     async def async_update(self) -> None:

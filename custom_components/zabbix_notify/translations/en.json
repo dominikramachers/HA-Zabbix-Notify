@@ -3,45 +3,75 @@
     "step": {
       "user": {
         "title": "Zabbix Notify",
-        "description": "Creates a webhook that your Zabbix media type posts problem events to. The URL and token are shown after setup.",
+        "description": "Home Assistant reads the problems itself through the Zabbix API. You need the address of Zabbix (e.g. {example}) and an API token of a user with read access.",
         "data": {
-          "name": "Name"
+          "name": "Name",
+          "url": "Address of Zabbix",
+          "api_token": "API token"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Sign in to Zabbix again",
+        "description": "Zabbix refused the token or it is still missing. Check the address (e.g. {example}) and enter a valid API token.",
+        "data": {
+          "url": "Address of Zabbix",
+          "api_token": "API token"
+        },
+        "data_description": {
+          "api_token": "Leave empty to keep the stored token."
+        }
+      },
+      "reconfigure": {
+        "title": "Change the connection to Zabbix",
+        "description": "Address Home Assistant uses to reach the Zabbix API (e.g. {example}) and API token.",
+        "data": {
+          "url": "Address of Zabbix",
+          "api_token": "API token"
+        },
+        "data_description": {
+          "api_token": "Leave empty to keep the stored token."
         }
       }
     },
-    "create_entry": {
-      "default": "Zabbix Notify is set up.\n\nWebhook URL: `{webhook_url}`\n\nToken (HTTP header `{header}`): `{token}`\n\nEnter both in Zabbix (see the README). You can show them again in the integration options."
+    "error": {
+      "invalid_url": "Invalid address. Enter the full address including the protocol (http or https).",
+      "invalid_auth": "Zabbix refused the API token.",
+      "cannot_connect": "The Zabbix API cannot be reached at this address."
+    },
+    "abort": {
+      "already_configured": "This Zabbix is already set up.",
+      "reauth_successful": "Signed in again.",
+      "reconfigure_successful": "Connection saved."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Zabbix Notify options",
-        "description": "Webhook URL: `{webhook_url}`\n\nToken (HTTP header `{header}`): `{token}`",
         "data": {
+          "scan_interval": "Polling interval",
+          "min_severity": "Report from severity",
+          "host_groups": "Only these host groups",
           "language": "Text language",
           "use_notification_center": "Use the Enhanced Notify notification center when it is installed",
           "persistent_notification": "Show Home Assistant notifications (without notification center)",
           "link_to_zabbix": "Link notifications to the problem in Zabbix",
-          "zabbix_url": "Address of the Zabbix frontend",
-          "api_url": "Address for the Zabbix API",
-          "api_token": "Zabbix API token (read only)",
+          "zabbix_url": "Address of the Zabbix frontend for links",
           "icon": "Icon of the notifications",
           "show_dashboard": "Show the “Zabbix” dashboard in the sidebar",
           "panel_admin_only": "Dashboard for administrators only",
           "notify_problem": "Push services for new problems",
           "notify_update": "Push services for problem updates",
-          "notify_resolved": "Push services for resolved problems",
-          "regenerate_token": "Generate a new token"
+          "notify_resolved": "Push services for resolved problems"
         },
         "data_description": {
+          "scan_interval": "How often Home Assistant reads the problems from Zabbix. A problem that comes and goes between two reads is not reported.",
+          "min_severity": "Problems below it appear neither in the dashboard nor as a notification.",
+          "host_groups": "Empty = every host the user of the token may read. Subgroups are included.",
           "use_notification_center": "With the notification center, recipients are chosen there per notification type. Nobody receives a push until you select people.",
           "notify_problem": "Only used without the notification center. Leave empty to send no push.",
-          "regenerate_token": "Invalidates the current token. Update it in Zabbix afterwards.",
           "icon": "Optional. Shown for the three Zabbix types in the notification center instead of the category icon: an icon name (mdi:server), a path to an image on this Home Assistant (/local/zabbix.png, file in config/www) or a web address. Empty = category icon. Needs notification center 0.3.0-beta.3 or newer.",
-          "zabbix_url": "Optional. Used for the links in the dashboard and in notifications. Empty = the address Zabbix sends itself (macro ZABBIX.URL).",
-          "api_url": "Optional. Address Home Assistant uses to reach the Zabbix API. Empty = the address of the Zabbix frontend above.",
-          "api_token": "Optional. Enables the popups with values and charts when you click a host in the dashboard. Create the token in Zabbix for a user with read access only. It stays in Home Assistant and is never sent to the browser.",
+          "zabbix_url": "Optional. Used for the links in the dashboard and in notifications if your browser reaches Zabbix at a different address. Empty = the address of the connection.",
           "show_dashboard": "Shows open problems, affected hosts and links to Zabbix. Colours follow the Home Assistant theme.",
           "panel_admin_only": "Default: on. Turn it off to release the dashboard and the host popups to non-administrators as well. Who may then see it is controlled by an access tool such as Warden (panel list of the group). Without such a tool every user can see it."
         }
@@ -58,7 +88,7 @@
         "name": "Open problems"
       },
       "last_received": {
-        "name": "Last event received"
+        "name": "Last event"
       }
     }
   },
@@ -69,12 +99,22 @@
         "de": "Deutsch",
         "en": "English"
       }
+    },
+    "severity": {
+      "options": {
+        "0": "All (from Not classified)",
+        "1": "Information",
+        "2": "Warning",
+        "3": "Average",
+        "4": "High",
+        "5": "Disaster"
+      }
     }
   },
   "services": {
     "dismiss_problem": {
-      "name": "Remove problem as resolved",
-      "description": "Removes an open problem from Home Assistant whose recovery message never arrived. Nothing changes in Zabbix and nobody is notified.",
+      "name": "Hide problem",
+      "description": "Hides an open problem in Home Assistant until Zabbix resolves it. Nothing changes in Zabbix and nobody is notified.",
       "fields": {
         "event_id": {
           "name": "Event ID",
