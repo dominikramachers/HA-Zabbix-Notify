@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "zabbix_notify"
-VERSION = "0.4.1"
+VERSION = "0.5.0"
 
 # Config entry data (next to CONF_URL and CONF_API_TOKEN of Home Assistant)
 # Prefix of the notification tags. Migrated sources keep the start of their former webhook ID,

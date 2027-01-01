@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 **Breaking change: no webhook any more.** Home Assistant now reads the problems from the Zabbix API itself and creates the notifications from them. Zabbix only needs an API token of a user with read access.
 
@@ -10,6 +10,7 @@
 - The problems open at the first read are shown but not announced.
 - What used to be set in the Zabbix action is an option now: minimum severity and host groups. Suppressed problems (maintenance), symptom problems, disabled and dependent triggers are left out, as in the Zabbix frontend.
 - While Zabbix cannot be reached the *Open problems* sensor is unavailable. A refused token starts the sign-in dialog. Address and token can be changed with *Reconfigure*.
+- The dashboard shows the state as unknown while the sensor is unavailable, instead of "All clear" and zero problems. The *Hosts* and *Smart home* views are hidden during that time.
 - The ✕ button and `zabbix_notify.dismiss_problem` now hide a problem until Zabbix resolves it.
 - The sensor *Last event received* is now called *Last event*.
 - Notifications, the dashboard, entity IDs and the `zabbix_notify_event` bus event stay as they were.
