@@ -72,6 +72,8 @@ const TEXTS = {
     no_source_text:
       "Richte die Integration „Zabbix Notify“ ein oder lade sie neu, damit hier Probleme erscheinen.",
     unavailable: "Der Sensor ist gerade nicht verfügbar.",
+    unavailable_sub: "Der aktuelle Stand aus Zabbix ist unbekannt.",
+    unknown: "Unbekannt",
     d: "Tag",
     ds: "Tage",
     h: "Std.",
@@ -154,6 +156,8 @@ const TEXTS = {
     no_source_text:
       "Set up or reload the “Zabbix Notify” integration so that problems show up here.",
     unavailable: "The sensor is currently unavailable.",
+    unavailable_sub: "The current state in Zabbix is unknown.",
+    unknown: "Unknown",
     d: "day",
     ds: "days",
     h: "h",
@@ -862,9 +866,15 @@ class ZabbixNotifyPanel extends HTMLElement {
     const baseUrl = safeUrl(attrs.zabbix_url);
     const problemsUrl = safeUrl(attrs.problems_url);
     const highest = [...SEVERITIES].reverse().find((key) => bySeverity[key] > 0);
-    const color = total && highest ? SEVERITY_COLORS[highest] : "var(--zx-ok)";
+    // Without data from Zabbix nothing may look fine: grey instead of green.
+    const color = unavailable
+      ? "var(--zx-muted)"
+      : total && highest
+        ? SEVERITY_COLORS[highest]
+        : "var(--zx-ok)";
 
-    const hosts = this._hosts(problems);
+    // Host states depend on the problem list, so they are unknown as well.
+    const hosts = unavailable ? undefined : this._hosts(problems);
     const view = !hosts && this._view === "hosts" ? "problems" : !hosts && this._view === "devices" ? "problems" : this._view;
 
     const tabs =
@@ -888,13 +898,16 @@ class ZabbixNotifyPanel extends HTMLElement {
         : total === 1
           ? t.hero_1
           : this._fmt(t.hero_n, { n: total });
-    const heroSub = hosts
-      ? this._fmt(t.hero_sub, { ok: okHosts, total: hosts.length })
-      : total && highest
-        ? this._fmt(t.highest, { severity: t.severity[highest] })
-        : t.none_text;
-    const hero = `<div class="card hero" style="--c: ${unavailable ? "var(--zx-muted)" : color}">
-        <div class="orb">${icon(total ? "mdi:alert-decagram" : "mdi:shield-check")}</div>
+    const heroSub = unavailable
+      ? t.unavailable_sub
+      : hosts
+        ? this._fmt(t.hero_sub, { ok: okHosts, total: hosts.length })
+        : total && highest
+          ? this._fmt(t.highest, { severity: t.severity[highest] })
+          : t.none_text;
+    const heroIcon = unavailable ? ICONS.alert : total ? "mdi:alert-decagram" : "mdi:shield-check";
+    const hero = `<div class="card hero" style="--c: ${color}">
+        <div class="orb">${icon(heroIcon)}</div>
         <div class="txt"><h2>${esc(heroTitle)}</h2><p>${esc(heroSub)}</p></div>
         <div class="links">${
           baseUrl
@@ -987,18 +1000,24 @@ class ZabbixNotifyPanel extends HTMLElement {
       }</ul>`;
     }
 
+    const note = unavailable
+      ? t.unknown
+      : total && highest
+        ? this._fmt(t.highest, { severity: t.severity[highest] })
+        : t.all_good;
+
     return `<section class="kpis">
         <div class="card kpi first" style="--c: ${color}">
           <div class="label">${icon(ICONS.alert)}${esc(t.open_problems)}</div>
-          <div class="value">${total}</div>
-          <div class="note">${esc(
-            total && highest ? this._fmt(t.highest, { severity: t.severity[highest] }) : t.all_good,
-          )}</div>
+          <div class="value">${unavailable ? "–" : total}</div>
+          <div class="note">${esc(note)}</div>
         </div>
-        <div class="card kpi" style="--c: ${hostNames.length ? color : "var(--zx-ok)"}">
+        <div class="card kpi" style="--c: ${unavailable || hostNames.length ? color : "var(--zx-ok)"}">
           <div class="label">${icon(ICONS.server)}${esc(t.hosts)}</div>
-          <div class="value">${hostNames.length}</div>
-          <div class="note">${esc(hostNames.slice(0, 4).join(", "))}${hostNames.length > 4 ? " …" : ""}</div>
+          <div class="value">${unavailable ? "–" : hostNames.length}</div>
+          <div class="note">${esc(
+            unavailable ? t.unknown : hostNames.slice(0, 4).join(", "),
+          )}${hostNames.length > 4 ? " …" : ""}</div>
         </div>
         <div class="card kpi" style="--c: var(--zx-muted)">
           <div class="label">${icon(ICONS.clock)}${esc(t.last_event)}</div>
