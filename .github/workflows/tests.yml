@@ -17,7 +17,3 @@ jobs:
           node-version: "22"
       - run: pip install pytest-homeassistant-custom-component home-assistant-frontend pyyaml
       - run: pytest
-      - name: Media type YAML is up to date
-        run: |
-          python zabbix/build_media_type.py
-          git diff --exit-code zabbix/media_type_home_assistant.yaml

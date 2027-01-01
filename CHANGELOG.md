@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+**Breaking change: no webhook any more.** Home Assistant now reads the problems from the Zabbix API itself and creates the notifications from them. Zabbix only needs an API token of a user with read access.
+
+- The webhook, its token and the Zabbix media type are removed.
+- Existing sources are migrated automatically if the *Zabbix API token* was already set; otherwise Home Assistant asks for address and token. After the update, disable the old action and media type in Zabbix.
+- Problems are read every 30 seconds (adjustable). Nothing gets lost while Home Assistant or the network is down: new and resolved problems are reported afterwards.
+- The problems open at the first read are shown but not announced.
+- What used to be set in the Zabbix action is an option now: minimum severity and host groups. Suppressed problems (maintenance), symptom problems, disabled and dependent triggers are left out, as in the Zabbix frontend.
+- While Zabbix cannot be reached the *Open problems* sensor is unavailable. A refused token starts the sign-in dialog. Address and token can be changed with *Reconfigure*.
+- The ✕ button and `zabbix_notify.dismiss_problem` now hide a problem until Zabbix resolves it.
+- The sensor *Last event received* is now called *Last event*.
+- Notifications, the dashboard, entity IDs and the `zabbix_notify_event` bus event stay as they were.
+
 ## 0.4.1
 
 - Fix: the *Hosts* and *Smart home* views disappeared when the hand-made REST sensor with the host list was removed. With an API token set, the integration now provides this list itself: a new sensor *Hosts* reads `host.get` once a minute and carries the list in its `result` attribute (kept out of the recorder). The panel needs no change and no extra setup. Without a token the views behave as before and need a sensor with such an attribute.

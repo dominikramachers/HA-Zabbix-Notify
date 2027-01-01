@@ -1,39 +1,36 @@
-"""Zabbix Notify: receive Zabbix problem events in Home Assistant via webhook."""
+"""Zabbix Notify: follow the problems of a Zabbix server in Home Assistant."""
 
 from __future__ import annotations
 
-import logging
+import secrets
 
 import voluptuous as vol
 
-from homeassistant.components import webhook
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.const import CONF_API_TOKEN, CONF_URL, Platform
+from homeassistant.core import HomeAssistant, ServiceCall, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.service import async_register_admin_service
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 
 from .api import ZabbixApi
 from .const import (
     ATTR_ENTRY_ID,
     ATTR_EVENT_ID,
-    CONF_WEBHOOK_ID,
+    CONF_TAG,
     DOMAIN,
     KEY_APIS,
-    OPT_API_TOKEN,
-    OPT_API_URL,
     OPT_PANEL_ADMIN_ONLY,
     OPT_SHOW_PANEL,
     OPT_ZABBIX_URL,
     SERVICE_DISMISS,
+    STORAGE_VERSION,
 )
 from .hub import ZabbixHub
 from .panel import async_set_panel
 from .ws import async_register_commands
-
-_LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = [Platform.SENSOR]
 
@@ -81,35 +78,55 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     return True
 
 
-def _set_api(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Create the read-only API client for the host popups when a token is set."""
-    apis: dict[str, ZabbixApi] = hass.data.setdefault(DOMAIN, {}).setdefault(KEY_APIS, {})
-    token = str(entry.options.get(OPT_API_TOKEN, "")).strip()
-    url = str(entry.options.get(OPT_API_URL, "")).strip() or str(
-        entry.options.get(OPT_ZABBIX_URL, "")
-    ).strip()
-    if token and url:
-        apis[entry.entry_id] = ZabbixApi(hass, url, token)
-    else:
-        apis.pop(entry.entry_id, None)
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Version 1 received webhooks, version 2 reads the API with the token set back then."""
+    if entry.version > 2:
+        return False
+    if entry.version == 1:
+        options = dict(entry.options)
+        token = str(options.pop("api_token", "")).strip()
+        api_url = str(options.pop("api_url", "")).strip()
+        frontend_url = str(options.get(OPT_ZABBIX_URL, "")).strip()
+        if not frontend_url:
+            # The address Zabbix used to announce with every webhook call
+            stored = await Store(
+                hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}"
+            ).async_load()
+            frontend_url = str((stored or {}).get("zabbix_url") or "")
+            if frontend_url:
+                options[OPT_ZABBIX_URL] = frontend_url
+        data = {
+            CONF_URL: api_url or frontend_url,
+            CONF_API_TOKEN: token,
+            CONF_TAG: str(entry.data.get("webhook_id", ""))[:8] or secrets.token_hex(4),
+        }
+        hass.config_entries.async_update_entry(entry, data=data, options=options, version=2)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ZabbixConfigEntry) -> bool:
-    """Set up one Zabbix source: restore state, register the webhook, add sensors."""
-    hub = ZabbixHub(hass, entry)
+    """Set up one Zabbix source: restore state, read Zabbix, add sensors and dashboard."""
+    url = entry.data.get(CONF_URL)
+    token = entry.data.get(CONF_API_TOKEN)
+    if not url or not token:
+        # Starts the dialog that asks for both
+        raise ConfigEntryAuthFailed("Zabbix address or API token is missing")
+
+    api = ZabbixApi(hass, url, token)
+    hub = ZabbixHub(hass, entry, api)
     await hub.async_load()
     entry.runtime_data = hub
+    hass.data.setdefault(DOMAIN, {}).setdefault(KEY_APIS, {})[entry.entry_id] = api
 
-    webhook.async_register(
-        hass,
-        "zabbix_notify",
-        entry.title,
-        entry.data[CONF_WEBHOOK_ID],
-        hub.async_handle_webhook,
-        allowed_methods=["POST"],
-    )
-    _set_api(hass, entry)
+    # Does not fail the setup: while Zabbix is down the sensors are just unavailable.
+    await hub.async_refresh()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    @callback
+    def _keep_reading() -> None:
+        """A listener of its own: notifications also work with all sensors disabled."""
+
+    entry.async_on_unload(hub.async_add_listener(_keep_reading))
     await async_set_panel(
         hass,
         entry.entry_id,
@@ -124,7 +141,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ZabbixConfigEntry) -> b
     """Unload a source and persist its state."""
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
-        webhook.async_unregister(hass, entry.data[CONF_WEBHOOK_ID])
         hass.data.get(DOMAIN, {}).get(KEY_APIS, {}).pop(entry.entry_id, None)
         await entry.runtime_data.async_save()
         await async_set_panel(hass, entry.entry_id, False)
@@ -132,5 +148,5 @@ async def async_unload_entry(hass: HomeAssistant, entry: ZabbixConfigEntry) -> b
 
 
 async def _async_reload(hass: HomeAssistant, entry: ZabbixConfigEntry) -> None:
-    """Reload after options or token changes."""
+    """Reload after option or connection changes."""
     await hass.config_entries.async_reload(entry.entry_id)

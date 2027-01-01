@@ -1,53 +1,70 @@
-"""Core logic: receives Zabbix events, tracks open problems and delivers notifications."""
+"""Core logic: reads the problems from Zabbix, notices changes and delivers notifications."""
 
 from __future__ import annotations
 
-from datetime import datetime
-import hmac
+from datetime import datetime, timedelta
+import json
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-from aiohttp import web
 import voluptuous as vol
 
 from homeassistant.components import persistent_notification
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import CONF_URL
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
+from .api import ZabbixApi, ZabbixApiError
 from .const import (
     CENTER_CATEGORY,
     CENTER_DOMAINS,
     CENTER_SERVICE,
     CENTER_TYPE_IDS,
-    CONF_TOKEN,
-    CONF_WEBHOOK_ID,
+    CONF_TAG,
+    DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     EVENT_ZABBIX,
     KIND_PROBLEM,
     KIND_RESOLVED,
-    KIND_TEST,
     KIND_UPDATE,
-    MAX_RESOLVED_MEMORY,
+    MAX_DELIVERY_ATTEMPTS,
+    MAX_SCAN_INTERVAL,
+    MIN_SCAN_INTERVAL,
+    OPT_HOST_GROUPS,
     OPT_ICON,
     OPT_LANGUAGE,
     OPT_LINK,
+    OPT_MIN_SEVERITY,
     OPT_NOTIFY_PROBLEM,
     OPT_NOTIFY_RESOLVED,
     OPT_NOTIFY_UPDATE,
     OPT_PERSISTENT,
+    OPT_SCAN_INTERVAL,
     OPT_USE_CENTER,
     OPT_ZABBIX_URL,
     SAVE_DELAY,
     SEVERITY_KEYS,
     STORAGE_VERSION,
-    TOKEN_HEADER,
     URGENT_SEVERITY,
-    VERSION,
 )
-from .payload import ZabbixEvent, parse_event
+from .payload import ZabbixEvent
+from .problems import (
+    describe_updates,
+    fetch_group_ids,
+    fetch_problems,
+    fetch_recoveries,
+    fetch_trigger_hosts,
+    format_duration,
+    is_auth_error,
+    is_resolved,
+    latest_update_id,
+    number,
+    text,
+)
 from .texts import (
     build_message,
     event_link,
@@ -58,9 +75,6 @@ from .texts import (
     zabbix_link,
 )
 
-if TYPE_CHECKING:
-    from homeassistant.config_entries import ConfigEntry
-
 _LOGGER = logging.getLogger(__name__)
 
 _NOTIFY_OPTION = {
@@ -70,28 +84,34 @@ _NOTIFY_OPTION = {
 }
 
 
-def _acknowledged(update_action: str, previous: bool) -> bool:
-    """Acknowledgement state after an update event (Zabbix reports actions in English)."""
-    actions = {part.strip().lower() for part in update_action.split(",")}
-    if "unacknowledged" in actions:
-        return False
-    if "acknowledged" in actions:
-        return True
-    return previous
+class ZabbixHub(DataUpdateCoordinator[None]):
+    """State and behaviour of one configured Zabbix source.
 
+    ``problems`` holds every problem that is being followed. Besides the values shown in the
+    dashboard an entry has ``ack_id`` (newest update already seen), ``hidden`` (currently
+    filtered out, e.g. suppressed by a maintenance) and ``dismissed`` (hidden by the user).
+    """
 
-class ZabbixHub:
-    """State and behaviour of one configured Zabbix source."""
-
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
-        self.hass = hass
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, api: ZabbixApi) -> None:
+        interval = number(entry.options.get(OPT_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL))
+        super().__init__(
+            hass,
+            _LOGGER,
+            config_entry=entry,
+            name=f"{DOMAIN} {entry.title}",
+            update_interval=timedelta(
+                seconds=max(MIN_SCAN_INTERVAL, min(MAX_SCAN_INTERVAL, interval))
+            ),
+        )
         self.entry = entry
-        self.signal = f"{DOMAIN}_update_{entry.entry_id}"
-        self.open: dict[str, dict[str, Any]] = {}
-        self._resolved: dict[str, str] = {}
+        self.api = api
+        self.problems: dict[str, dict[str, Any]] = {}
         self.last_received: datetime | None = None
-        # Frontend address last announced by Zabbix ({$ZABBIX.URL} of the media type)
-        self._announced_url = ""
+        # Filter settings the stored problems were collected with, None before the first read
+        self._filter: str | None = None
+        self._attempts: dict[str, int] = {}
+        self._users: dict[str, str] = {}
+        self._saved = ""
         self._store: Store[dict[str, Any]] = Store(
             hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}"
         )
@@ -99,12 +119,13 @@ class ZabbixHub:
     # ------------------------------------------------------------ properties
 
     @property
-    def webhook_id(self) -> str:
-        return self.entry.data[CONF_WEBHOOK_ID]
-
-    @property
-    def token(self) -> str:
-        return self.entry.data[CONF_TOKEN]
+    def open(self) -> dict[str, dict[str, Any]]:
+        """The problems to show: followed, not filtered out and not dismissed."""
+        return {
+            event_id: problem
+            for event_id, problem in self.problems.items()
+            if not problem.get("hidden") and not problem.get("dismissed")
+        }
 
     @property
     def open_count(self) -> int:
@@ -112,8 +133,11 @@ class ZabbixHub:
 
     @property
     def base_url(self) -> str:
-        """Zabbix frontend address: the configured one, else the one Zabbix announced."""
-        return normalize_base_url(self._opt(OPT_ZABBIX_URL, "")) or self._announced_url
+        """Zabbix frontend address for links: the configured one, else derived from the API's."""
+        if configured := normalize_base_url(self._opt(OPT_ZABBIX_URL, "")):
+            return configured
+        url = normalize_base_url(self.entry.data.get(CONF_URL))
+        return url.rsplit("/", 1)[0] if url.endswith(".php") else url
 
     @property
     def problems_url(self) -> str | None:
@@ -128,117 +152,239 @@ class ZabbixHub:
     def _opt(self, key: str, default: Any) -> Any:
         return self.entry.options.get(key, default)
 
+    @property
+    def _tag_prefix(self) -> str:
+        return self.entry.data.get(CONF_TAG) or self.entry.entry_id[-8:]
+
     def _tag(self, event: ZabbixEvent) -> str:
         """Stable tag per problem, unique per Zabbix source."""
-        return f"zabbix:{self.webhook_id[:8]}:{event.event_id}"
+        return f"zabbix:{self._tag_prefix}:{event.event_id}"
+
+    def _notification_id(self, event_id: str) -> str:
+        return f"{DOMAIN}_{self._tag_prefix}_{event_id}"
 
     # --------------------------------------------------------------- storage
 
     async def async_load(self) -> None:
         data = await self._store.async_load() or {}
-        self.open = dict(data.get("open", {}))
-        self._resolved = dict(data.get("resolved", {}))
+        self.problems = dict(data.get("open", {}))
+        self._filter = data.get("filter")
         last = data.get("last_received")
         self.last_received = dt_util.parse_datetime(last) if last else None
-        self._announced_url = normalize_base_url(data.get("zabbix_url"))
 
     def _dump(self) -> dict[str, Any]:
         return {
-            "open": self.open,
-            "resolved": self._resolved,
+            "open": self.problems,
+            "filter": self._filter,
             "last_received": self.last_received.isoformat() if self.last_received else None,
-            "zabbix_url": self._announced_url,
         }
 
     async def async_save(self) -> None:
         await self._store.async_save(self._dump())
 
     def _schedule_save(self) -> None:
-        self._store.async_delay_save(self._dump, SAVE_DELAY)
+        """Write to disk only when something changed, not on every read."""
+        snapshot = json.dumps(self._dump(), sort_keys=True)
+        if snapshot != self._saved:
+            self._saved = snapshot
+            self._store.async_delay_save(self._dump, SAVE_DELAY)
 
-    # --------------------------------------------------------------- webhook
+    # --------------------------------------------------------------- reading
 
-    def _authorized(self, request: web.Request) -> bool:
-        supplied = request.headers.get(TOKEN_HEADER, "")
-        if not supplied:
-            auth = request.headers.get("Authorization", "")
-            if auth.lower().startswith("bearer "):
-                supplied = auth[7:].strip()
-        return bool(supplied) and hmac.compare_digest(
-            supplied.encode(), self.token.encode()
-        )
-
-    async def async_handle_webhook(
-        self, hass: HomeAssistant, webhook_id: str, request: web.Request
-    ) -> web.Response:
-        """Handle one POST from the Zabbix media type."""
-        if not self._authorized(request):
-            _LOGGER.warning(
-                "Rejected Zabbix webhook call from %s: missing or wrong token",
-                request.remote,
-            )
-            return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+    async def _async_update_data(self) -> None:
         try:
-            data = await request.json()
-        except ValueError:
-            return web.json_response({"ok": False, "error": "invalid_json"}, status=400)
-        try:
-            event = parse_event(data)
-        except vol.Invalid as err:
-            _LOGGER.warning("Rejected invalid Zabbix payload: %s", err)
-            return web.json_response(
-                {"ok": False, "error": "invalid_payload", "detail": str(err)}, status=400
-            )
-        try:
-            result = await self.async_handle(event)
-        except Exception:  # noqa: BLE001 - report as 500 so Zabbix retries
-            _LOGGER.exception("Delivering Zabbix event %s failed", event.event_id)
-            return web.json_response({"ok": False, "error": "delivery_failed"}, status=500)
-        return web.json_response(
-            {"ok": True, "source": "ha-zabbix-notify", "version": VERSION, **result}
-        )
-
-    # --------------------------------------------------------------- handling
-
-    async def async_handle(self, event: ZabbixEvent) -> dict[str, Any]:
-        """Apply an event to the tracked state and deliver notifications."""
-        self.last_received = dt_util.utcnow()
-
-        if event.kind == KIND_TEST:
+            await self._async_poll()
+        except ZabbixApiError as err:
+            if is_auth_error(err):
+                raise ConfigEntryAuthFailed(str(err)) from err
+            raise UpdateFailed(str(err)) from err
+        finally:
             self._schedule_save()
-            async_dispatcher_send(self.hass, self.signal)
-            return {"kind": KIND_TEST}
 
-        # Zabbix may process alerts in parallel; ignore problem/update events
-        # that arrive after the recovery of the same problem.
-        if event.kind in (KIND_PROBLEM, KIND_UPDATE) and event.event_id in self._resolved:
-            _LOGGER.debug("Ignoring stale %s for resolved event %s", event.kind, event.event_id)
-            return {"kind": event.kind, "ignored": "stale"}
+    async def _async_poll(self) -> None:
+        """Compare the problem list of Zabbix with the followed problems."""
+        min_severity = number(self._opt(OPT_MIN_SEVERITY, 0))
+        groups = [str(group) for group in self._opt(OPT_HOST_GROUPS, [])]
+        signature = f"{min_severity}|{','.join(sorted(groups))}"
+        # First read, or the filter changed: problems that show up now are not news.
+        quiet = self._filter != signature
 
-        if announced := normalize_base_url(event.zabbix_url):
-            self._announced_url = announced
+        rows = await fetch_problems(self.api)
+        group_ids = await fetch_group_ids(self.api, groups) if groups else None
+        hosts = await fetch_trigger_hosts(
+            self.api,
+            sorted({str(row["objectid"]) for row in rows if not is_resolved(row)}),
+            group_ids,
+        )
 
-        now = dt_util.utcnow().isoformat()
-        if event.kind == KIND_RESOLVED:
-            self.open.pop(event.event_id, None)
-            self._resolved[event.event_id] = now
-            while len(self._resolved) > MAX_RESOLVED_MEMORY:
-                self._resolved.pop(next(iter(self._resolved)))
-        else:
-            previous = self.open.get(event.event_id, {})
-            self.open[event.event_id] = {
-                "event_id": event.event_id,
-                "trigger_id": event.trigger_id or previous.get("trigger_id", ""),
-                "host": event.host or previous.get("host", ""),
-                "name": event.name or previous.get("name", ""),
-                "severity": event.severity,
-                "opdata": event.opdata or previous.get("opdata", ""),
-                "acknowledged": _acknowledged(
-                    event.update_action, bool(previous.get("acknowledged", False))
-                ),
-                "since": previous.get("since", now),
-            }
+        listed: set[str] = set()
+        for row in rows:
+            event_id = str(row["eventid"])
+            listed.add(event_id)
+            known = self.problems.get(event_id)
+            if is_resolved(row):
+                # A problem that came and went between two reads is not announced.
+                if known is not None:
+                    await self._async_resolve(event_id, number(row.get("r_clock")))
+                continue
+            host = hosts.get(str(row["objectid"]))
+            visible = (
+                host is not None
+                and number(row.get("severity")) >= min_severity
+                and not number(row.get("suppressed"))
+                and not number(row.get("cause_eventid"))
+            )
+            if known is not None:
+                await self._async_change(known, row, host, visible)
+            elif visible:
+                await self._async_add(row, host, announce=not quiet)
 
+        if missing := [event_id for event_id in self.problems if event_id not in listed]:
+            recoveries = await fetch_recoveries(self.api, missing)
+            for event_id in missing:
+                if event_id in recoveries:
+                    await self._async_resolve(event_id, recoveries[event_id])
+                else:
+                    # Deleted in Zabbix or no longer visible for the token: drop silently.
+                    self._forget(event_id)
+        self._filter = signature
+
+    async def _async_add(self, row: dict[str, Any], host: str, *, announce: bool) -> None:
+        event_id = str(row["eventid"])
+        problem = {
+            "event_id": event_id,
+            "trigger_id": str(row["objectid"]),
+            "host": host,
+            "name": text(row.get("name")),
+            "severity": max(0, min(5, number(row.get("severity")))),
+            "opdata": text(row.get("opdata")),
+            "acknowledged": bool(number(row.get("acknowledged"))),
+            "since": dt_util.utc_from_timestamp(number(row.get("clock"))).isoformat(),
+            "ack_id": latest_update_id(row),
+            "tags": list(row.get("tags") or []),
+        }
+        if announce and not await self._async_announce(self._event(KIND_PROBLEM, problem)):
+            return  # not stored, so the next read tries again
+        self.problems[event_id] = problem
+
+    async def _async_change(
+        self, known: dict[str, Any], row: dict[str, Any], host: str | None, visible: bool
+    ) -> None:
+        seen = known.get("ack_id")  # missing for problems stored by the webhook version
+        updates = [
+            ack
+            for ack in row.get("acknowledges") or []
+            if seen is not None and number(ack.get("acknowledgeid")) > seen
+        ]
+        known.update(
+            trigger_id=str(row["objectid"]),
+            host=host or known.get("host", ""),
+            name=text(row.get("name")) or known.get("name", ""),
+            severity=max(0, min(5, number(row.get("severity")))),
+            opdata=text(row.get("opdata")),
+            acknowledged=bool(number(row.get("acknowledged"))),
+            tags=list(row.get("tags") or []),
+            hidden=not visible,
+        )
+        if updates and visible and not known.get("dismissed"):
+            actions, comment = describe_updates(updates)
+            last = max(updates, key=lambda ack: number(ack.get("acknowledgeid")))
+            event = self._event(
+                KIND_UPDATE,
+                known,
+                update_action=actions,
+                update_message=comment,
+                update_user=await self._async_user_name(last),
+            )
+            if not await self._async_announce(event):
+                return
+        known["ack_id"] = latest_update_id(row)
+
+    async def _async_resolve(self, event_id: str, recovered: int) -> None:
+        problem = self.problems[event_id]
+        if not problem.get("dismissed"):
+            since = dt_util.parse_datetime(problem.get("since") or "")
+            duration = (
+                format_duration(recovered - int(since.timestamp())) if recovered and since else ""
+            )
+            if not await self._async_announce(
+                self._event(KIND_RESOLVED, problem, duration=duration)
+            ):
+                return
+        self.problems.pop(event_id, None)
+
+    def _forget(self, event_id: str) -> None:
+        self.problems.pop(event_id, None)
+        if self._opt(OPT_PERSISTENT, True):
+            persistent_notification.async_dismiss(self.hass, self._notification_id(event_id))
+
+    async def _async_user_name(self, ack: dict[str, Any]) -> str:
+        """Who made an update, as far as the token is allowed to know."""
+        if name := self._full_name(ack):
+            return name
+        user_id = str(ack.get("userid") or "")
+        if user_id and user_id not in self._users:
+            try:
+                rows = await self.api.call(
+                    "user.get",
+                    {"userids": [user_id], "output": ["username", "name", "surname"]},
+                )
+            except ZabbixApiError:
+                rows = []
+            self._users[user_id] = self._full_name(rows[0]) if rows else ""
+        return self._users.get(user_id, "")
+
+    @staticmethod
+    def _full_name(user: dict[str, Any]) -> str:
+        full = f"{user.get('name') or ''} {user.get('surname') or ''}".strip()
+        return full or str(user.get("username") or "")
+
+    def _event(self, kind: str, problem: dict[str, Any], **extra: str) -> ZabbixEvent:
+        return ZabbixEvent(
+            kind=kind,
+            event_id=problem["event_id"],
+            trigger_id=problem.get("trigger_id", ""),
+            name=problem.get("name", ""),
+            host=problem.get("host", ""),
+            severity=problem.get("severity", 0),
+            opdata=problem.get("opdata", ""),
+            zabbix_url=self.base_url,
+            tags=problem.get("tags", []),
+            **extra,
+        )
+
+    def dismiss(self, event_id: str) -> bool:
+        """Hide an open problem until Zabbix resolves it (silent, nothing is sent)."""
+        problem = self.open.get(event_id)
+        if problem is None:
+            return False
+        problem["dismissed"] = True
+        if self._opt(OPT_PERSISTENT, True):
+            persistent_notification.async_dismiss(self.hass, self._notification_id(event_id))
+        self._schedule_save()
+        self.async_update_listeners()
+        return True
+
+    # --------------------------------------------------------------- delivery
+
+    async def _async_announce(self, event: ZabbixEvent) -> bool:
+        """Deliver an event. False means: keep the old state and try again."""
+        key = f"{event.kind}:{event.event_id}"
+        try:
+            await self._async_deliver(event)
+        except Exception:  # noqa: BLE001 - a failing target must not stop the reading
+            attempts = self._attempts.get(key, 0) + 1
+            if attempts < MAX_DELIVERY_ATTEMPTS:
+                self._attempts[key] = attempts
+                _LOGGER.warning(
+                    "Delivering Zabbix event %s failed, trying again",
+                    event.event_id,
+                    exc_info=True,
+                )
+                return False
+            _LOGGER.exception("Giving up on delivering Zabbix event %s", event.event_id)
+        self._attempts.pop(key, None)
+        self.last_received = dt_util.utcnow()
         self.hass.bus.async_fire(
             EVENT_ZABBIX,
             {
@@ -253,38 +399,10 @@ class ZabbixHub:
                 "update_action": event.update_action,
                 "update_message": event.update_message,
                 "tags": event.tags,
-                "url": zabbix_link(event, self._opt(OPT_ZABBIX_URL, "")),
+                "url": zabbix_link(event),
             },
         )
-
-        try:
-            await self._async_deliver(event)
-        finally:
-            self._schedule_save()
-            async_dispatcher_send(self.hass, self.signal)
-        return {"kind": event.kind, "open_problems": self.open_count}
-
-    def dismiss(self, event_id: str) -> bool:
-        """Forget an open problem without a recovery event (silent, nothing is sent).
-
-        For problems whose recovery never reached Home Assistant, for example because
-        Zabbix was unable to deliver it or the trigger was disabled in Zabbix.
-        """
-        problem = self.open.pop(event_id, None)
-        if problem is None:
-            return False
-        self._resolved[event_id] = dt_util.utcnow().isoformat()
-        while len(self._resolved) > MAX_RESOLVED_MEMORY:
-            self._resolved.pop(next(iter(self._resolved)))
-        if self._opt(OPT_PERSISTENT, True):
-            persistent_notification.async_dismiss(
-                self.hass, f"{DOMAIN}_{self.webhook_id[:8]}_{event_id}"
-            )
-        self._schedule_save()
-        async_dispatcher_send(self.hass, self.signal)
         return True
-
-    # --------------------------------------------------------------- delivery
 
     def _center_domain(self) -> str | None:
         """Domain of the installed notification center (new name first), if any."""
@@ -298,18 +416,14 @@ class ZabbixHub:
     async def _async_deliver(self, event: ZabbixEvent) -> None:
         lang = resolve_language(self._opt(OPT_LANGUAGE, "auto"), self.hass.config.language)
         title, message = build_message(event, lang)
-        link = (
-            zabbix_link(event, self._opt(OPT_ZABBIX_URL, ""))
-            if self._opt(OPT_LINK, True)
-            else None
-        )
+        link = zabbix_link(event) if self._opt(OPT_LINK, True) else None
 
         if center := self._center_domain():
             await self._async_send_center(center, event, lang, title, message, link)
             return
 
         if self._opt(OPT_PERSISTENT, True):
-            notification_id = f"{DOMAIN}_{self.webhook_id[:8]}_{event.event_id}"
+            notification_id = self._notification_id(event.event_id)
             if event.kind == KIND_RESOLVED:
                 persistent_notification.async_dismiss(self.hass, notification_id)
             else:

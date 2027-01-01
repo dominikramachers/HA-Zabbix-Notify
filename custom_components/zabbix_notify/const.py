@@ -5,9 +5,10 @@ from __future__ import annotations
 DOMAIN = "zabbix_notify"
 VERSION = "0.4.1"
 
-# Config entry data
-CONF_WEBHOOK_ID = "webhook_id"
-CONF_TOKEN = "token"
+# Config entry data (next to CONF_URL and CONF_API_TOKEN of Home Assistant)
+# Prefix of the notification tags. Migrated sources keep the start of their former webhook ID,
+# so problems announced before the switch are still updated in place.
+CONF_TAG = "tag_prefix"
 
 # Options
 OPT_LANGUAGE = "language"
@@ -18,25 +19,28 @@ OPT_ICON = "icon"
 OPT_NOTIFY_PROBLEM = "notify_problem"
 OPT_NOTIFY_UPDATE = "notify_update"
 OPT_NOTIFY_RESOLVED = "notify_resolved"
-OPT_REGENERATE = "regenerate_token"
 OPT_SHOW_PANEL = "show_dashboard"
 OPT_PANEL_ADMIN_ONLY = "panel_admin_only"
 OPT_ZABBIX_URL = "zabbix_url"
-OPT_API_URL = "api_url"
-OPT_API_TOKEN = "api_token"
+OPT_SCAN_INTERVAL = "scan_interval"
+OPT_MIN_SEVERITY = "min_severity"
+OPT_HOST_GROUPS = "host_groups"
 
-# Event kinds (computed by the Zabbix media type script)
+# Seconds between two reads of the problem list
+DEFAULT_SCAN_INTERVAL = 30
+MIN_SCAN_INTERVAL = 10
+MAX_SCAN_INTERVAL = 600
+
+# A notification that cannot be delivered is tried again with the next reads
+MAX_DELIVERY_ATTEMPTS = 5
+
+# Event kinds
 KIND_PROBLEM = "problem"
 KIND_UPDATE = "update"
 KIND_RESOLVED = "resolved"
-KIND_TEST = "test"
-KINDS = (KIND_PROBLEM, KIND_UPDATE, KIND_RESOLVED, KIND_TEST)
 
-# Home Assistant bus event fired for every accepted Zabbix event
+# Home Assistant bus event fired for every announced Zabbix event
 EVENT_ZABBIX = "zabbix_notify_event"
-
-# Authentication header expected on every webhook call
-TOKEN_HEADER = "X-Zabbix-Notify-Token"
 
 # Zabbix severities 0..5
 SEVERITY_KEYS = (
@@ -63,7 +67,6 @@ CENTER_TYPE_IDS = {
 
 STORAGE_VERSION = 1
 SAVE_DELAY = 5
-MAX_RESOLVED_MEMORY = 200
 MAX_ATTRIBUTE_PROBLEMS = 50
 
 # Sidebar dashboard (custom panel served by the integration)
@@ -73,12 +76,12 @@ PANEL_ICON = "mdi:monitor-dashboard"
 STATIC_URL = "/zabbix_notify_static"
 PANEL_SCRIPT = "zabbix-notify-panel.js"
 
-# Read-only Zabbix API clients for the host popups, per config entry (hass.data[DOMAIN])
+# Zabbix API clients for the host popups, per config entry (hass.data[DOMAIN])
 KEY_APIS = "apis"
 # Per config entry: does the dashboard (and its host popups) need an administrator?
 KEY_PANEL_ADMIN = "panel_admin"
 
-# Service to drop a problem whose recovery was never received
+# Service to hide an open problem in Home Assistant
 SERVICE_DISMISS = "dismiss_problem"
 ATTR_ENTRY_ID = "entry_id"
 ATTR_EVENT_ID = "event_id"

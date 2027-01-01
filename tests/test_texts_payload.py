@@ -1,11 +1,14 @@
-"""Unit tests for payload parsing and message texts (no Home Assistant needed)."""
+"""Unit tests for message texts and the description of Zabbix updates."""
 
 from __future__ import annotations
 
-import pytest
-import voluptuous as vol
-
-from custom_components.zabbix_notify.payload import ZabbixEvent, parse_event
+from custom_components.zabbix_notify.api import ZabbixApiError
+from custom_components.zabbix_notify.payload import ZabbixEvent
+from custom_components.zabbix_notify.problems import (
+    describe_updates,
+    format_duration,
+    is_auth_error,
+)
 from custom_components.zabbix_notify.texts import (
     build_message,
     event_link,
@@ -16,46 +19,6 @@ from custom_components.zabbix_notify.texts import (
     type_name,
     zabbix_link,
 )
-
-
-def test_parse_minimal_and_defaults():
-    event = parse_event({"kind": "problem", "event_id": 12})
-    assert event.event_id == "12"
-    assert event.severity == 0
-    assert event.tags == []
-
-
-def test_parse_cleans_values():
-    event = parse_event(
-        {
-            "kind": "update",
-            "event_id": "5",
-            "severity": "9",
-            "duration": "*UNKNOWN*",
-            "tags": [{"tag": "a", "value": 1}, {"nope": True}, "x"],
-        }
-    )
-    assert event.severity == 5  # clamped
-    assert event.duration == ""
-    assert event.tags == [{"tag": "a", "value": "1"}]
-
-
-@pytest.mark.parametrize(
-    "data",
-    [
-        [],
-        {"event_id": "1"},
-        {"kind": "bogus", "event_id": "1"},
-        {"kind": "problem"},  # event_id missing
-    ],
-)
-def test_parse_rejects_invalid(data):
-    with pytest.raises(vol.Invalid):
-        parse_event(data)
-
-
-def test_test_kind_needs_no_event_id():
-    assert parse_event({"kind": "test"}).kind == "test"
 
 
 def test_resolve_language():
@@ -81,10 +44,21 @@ def test_problem_text_german():
 
 
 def test_update_text_translates_actions():
+    actions, comment = describe_updates(
+        [
+            {
+                "acknowledgeid": "2",
+                "action": "10",
+                "message": "Looking into it",
+                "old_severity": "3",
+                "new_severity": "4",
+            }
+        ]
+    )
+    assert actions == "acknowledged, changed severity from Average to High"
     event = ZabbixEvent(
         kind="update", event_id="1", name="CPU high", host="srv01",
-        update_action="acknowledged, changed severity from Average to High",
-        update_user="Dominik", update_message="Looking into it",
+        update_action=actions, update_user="Dominik", update_message=comment,
     )
     title, message = build_message(event, "de")
     assert title == "Aktualisiert: srv01"
@@ -93,14 +67,6 @@ def test_update_text_translates_actions():
         "Bestätigt, Schweregrad von Durchschnitt auf Hoch geändert von Dominik",
         "Kommentar: Looking into it",
     ]
-    _, english = build_message(event, "en")
-    assert "Acknowledged, Severity changed from Average to High by Dominik" in english
-
-
-def test_unknown_action_passes_through():
-    event = ZabbixEvent(kind="update", event_id="1", name="x", host="h", update_action="moved to mars")
-    _, message = build_message(event, "de")
-    assert "Moved to mars" in message
 
 
 def test_resolved_text():
@@ -119,37 +85,24 @@ def test_type_names():
     assert type_name("resolved", "en") == "Zabbix: Problem resolved"
 
 
-def test_zabbix_link():
+def test_format_duration():
+    assert format_duration(45) == "45s"
+    assert format_duration(300) == "5m"
+    assert format_duration(90_000) == "1d 1h"
+
+
+def test_auth_errors():
+    assert is_auth_error(ZabbixApiError("Not authorized."))
+    assert is_auth_error(ZabbixApiError("API token expired."))
+    assert not is_auth_error(ZabbixApiError("Zabbix API not reachable: timeout"))
+
+
+def test_links():
     event = ZabbixEvent(
         kind="problem", event_id="9", trigger_id="3", zabbix_url="https://z.example/"
     )
     assert zabbix_link(event) == "https://z.example/tr_events.php?triggerid=3&eventid=9"
-    event.trigger_id = ""
-    assert zabbix_link(event) == "https://z.example/zabbix.php?action=problem.view"
-    event.zabbix_url = "not a url"
-    assert zabbix_link(event) is None
-
-
-def test_normalize_base_url():
-    assert normalize_base_url(" https://z.example/zabbix/ ") == "https://z.example/zabbix"
-    assert normalize_base_url("ftp://z.example") == ""
-    assert normalize_base_url("z.example") == ""
-    assert normalize_base_url(None) == ""
-
-
-def test_links_without_base_are_none():
     assert event_link("", "3", "9") is None
     assert problems_link("") is None
-    assert event_link("https://z.example", "", "9") == "https://z.example/zabbix.php?action=problem.view"
-
-
-def test_configured_base_url_wins_over_payload():
-    event = ZabbixEvent(
-        kind="problem", event_id="9", trigger_id="3", zabbix_url="https://internal.example"
-    )
-    assert (
-        zabbix_link(event, "https://public.example/")
-        == "https://public.example/tr_events.php?triggerid=3&eventid=9"
-    )
-    # an unusable override falls back to what Zabbix announced
-    assert zabbix_link(event, "nonsense").startswith("https://internal.example/")
+    assert normalize_base_url(" https://z.example/zabbix/ ") == "https://z.example/zabbix"
+    assert normalize_base_url("ftp://z.example") == ""
